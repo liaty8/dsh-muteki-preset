@@ -290,3 +290,15 @@ test("workbench: settings 白名单含 firstSolveGate（三档可写、收回即
     assert.ok(!("firstSolveGate" in get2.json.data.settings), "replace 语义：省略即收回");
   });
 });
+
+test("workbench: 宿主 connection 给 400 等码时对外规范化 403（拒绝与不写盘不变）", { skip: SKIP_REASON }, async () => {
+  await withServer({ connection: { requestRejection: () => 400 } }, async (s) => {
+    const post = await rawCall(s, "/api/muteki/settings", "POST", { mode: "bulk" }, CROSS);
+    assert.equal(post.statusCode, 403);
+    assert.ok(!existsSync(join(s.storageDir, "settings.json")), "被拒请求不应写盘");
+  });
+  await withServer({ connection: { requestRejection: () => 401 } }, async (s) => {
+    const get = await rawCall(s, "/api/muteki/ledger", "GET", undefined, CROSS);
+    assert.equal(get.statusCode, 401, "401 保留原码");
+  });
+});

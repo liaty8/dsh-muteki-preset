@@ -1555,3 +1555,18 @@ test("假旗被判错: 已贴横幅补 flag-status 行；watch-arm 记门槛", {
     },
   );
 });
+
+test("渲染: tick 回显 cwd/challenge、run 回显每轮上限（clamp 可见）", { skip: SKIP_REASON }, async () => {
+  await withHarness({ config: { burstRuns: 100, maxRunsPerHour: 100 } }, async (h) => {
+    h.board(["use", "t-render-echo"]);
+    h.seedTask("任务一");
+    const tick = await h.call("muteki_tick", {});
+    const tickText = h.tools.get("muteki_tick").output.render({}, tick).map((x) => x.text).join("\n");
+    assert.match(tickText, /题 t-render-echo · cwd /);
+    h.board(["task", "reopen", String(tick.dispatched[0].taskId)]);
+    const run = await h.call("muteki_run", { challenge: "t-render-echo", limit: 5, max_rounds: 1 });
+    assert.equal(run.limit, 3);
+    const runText = h.tools.get("muteki_run").output.render({}, run).map((x) => x.text).join("\n");
+    assert.match(runText, /每轮上限 3/);
+  });
+});

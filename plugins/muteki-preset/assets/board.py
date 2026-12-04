@@ -1965,11 +1965,11 @@ def build_parser() -> argparse.ArgumentParser:
     q = task_sub.add_parser("drop", help="放弃任务")
     q.add_argument("id", type=record_id_type("t"), help="任务 id：1 或 t1")
     q.set_defaults(func=cmd_task)
-    q = task_sub.add_parser("reopen", help="把中断后卡在 claimed 的任务释放回 open")
+    q = task_sub.add_parser("reopen", help="把中断后卡在 claimed 的任务释放回 open（仅 claimed；done/dropped 不可 reopen）")
     q.add_argument("id", type=record_id_type("t"), help="任务 id：1 或 t1")
     q.set_defaults(func=cmd_task)
     q = task_sub.add_parser("reclaim", help="批量释放超时未完成的 claimed 任务")
-    q.add_argument("--minutes", type=int, default=30, help="超过多少分钟视为卡住（默认 30）")
+    q.add_argument("--minutes", type=int, default=30, help="超过多少分钟视为卡住（默认 30，最小 1；0 按 1 计，不是立即回收）")
     q.set_defaults(func=cmd_task)
 
     p = sub.add_parser("review", help="复核意见：add/list/resolve")

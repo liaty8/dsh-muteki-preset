@@ -1456,10 +1456,12 @@ ${budgetLine(challenge, remainingMs)}
       render: (_args, value) => [
         {
           type: "text",
-          text: value.dispatched.length
-            ? `本轮派发 ${value.dispatched.length} 个任务：` +
-              value.dispatched.map((item) => `t${item.taskId}→${item.name}`).join("、")
-            : "任务队列里没有可派发的 open 任务。",
+          text:
+            `题 ${value.challenge} · cwd ${value.cwd}\n` +
+            (value.dispatched.length
+              ? `本轮派发 ${value.dispatched.length} 个任务：` +
+                value.dispatched.map((item) => `t${item.taskId}→${item.name}`).join("、")
+              : "任务队列里没有可派发的 open 任务。"),
         },
       ],
     },
@@ -1616,6 +1618,7 @@ ${budgetLine(challenge, remainingMs)}
             `muteki_run 结束（题 ${value.challenge}，${value.stoppedReason}）：` +
             (value.bulk ? `${value.rounds} 次派单，` : `${value.rounds} 轮，`) +
             `派发 ${value.dispatched.length} 个子代理` +
+            (value.bulk ? "" : `，每轮上限 ${value.limit}`) +
             (value.bulk
               ? `\n批量模式：并发池 ${value.bulk.poolSize}（峰值 ${value.bulk.peakPool}），按题归属 flag ${value.bulk.solved} 个，重试耗尽放弃 ${value.bulk.dropped} 题`
               : "") +

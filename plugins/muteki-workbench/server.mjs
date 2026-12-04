@@ -122,7 +122,9 @@ export function apply(ctx, config) {
           if (!local) {
             const connection = Reflect.get(ctx, "connection");
             const rejection = connection?.requestRejection?.(req);
-            res.statusCode = rejection !== undefined ? rejection : 403;
+            // 宿主 connection 可能给 400 等码（实机抓出）；对外统一 401/403，
+            // 与文档/安全语义一致：拒绝事实与不触达读写不变，只规范化状态码。
+            res.statusCode = rejection === 401 ? 401 : 403;
             res.end();
             return;
           }
