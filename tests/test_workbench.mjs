@@ -302,3 +302,11 @@ test("workbench: 宿主 connection 给 400 等码时对外规范化 403（拒绝
     assert.equal(get.statusCode, 401, "401 保留原码");
   });
 });
+
+test("workbench: connection 围栏抛异常时 fail closed 403（不被宿主 catch 成 400）", { skip: SKIP_REASON }, async () => {
+  await withServer({ connection: { requestRejection: () => { throw new Error("boom"); } } }, async (s) => {
+    const post = await rawCall(s, "/api/muteki/settings", "POST", { mode: "bulk" }, CROSS);
+    assert.equal(post.statusCode, 403);
+    assert.ok(!existsSync(join(s.storageDir, "settings.json")), "被拒请求不应写盘");
+  });
+});

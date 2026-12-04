@@ -120,10 +120,16 @@ export function apply(ctx, config) {
           const local =
             !origin || origin.startsWith("dsh-app:") || origin.endsWith("://" + host);
           if (!local) {
-            const connection = Reflect.get(ctx, "connection");
-            const rejection = connection?.requestRejection?.(req);
-            // 宿主 connection 可能给 400 等码（实机抓出）；对外统一 401/403，
-            // 与文档/安全语义一致：拒绝事实与不触达读写不变，只规范化状态码。
+            // 实机抓出：宿主 connection 围栏对跨域未登录请求会**抛异常**，逃到宿主
+            // webserver 的 catch 被统一答 400（语义混淆）。fail closed：抛错=视为拒绝，
+            // 状态码由本插件规范化 401/403，拒绝与不触达读写不变。
+            let rejection;
+            try {
+              const connection = Reflect.get(ctx, "connection");
+              rejection = connection?.requestRejection?.(req);
+            } catch {
+              rejection = 403;
+            }
             res.statusCode = rejection === 401 ? 401 : 403;
             res.end();
             return;
