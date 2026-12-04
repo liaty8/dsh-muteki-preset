@@ -10,6 +10,32 @@
 
 ---
 
+## [1.14.1] - 2026-12-04
+
+防假旗首解门槛 + 全功能大检查抓出的三处可观测/安全语义修复。硬闸与证据门不变。
+
+### Added
+
+- **首解门槛（防假旗）`firstSolveGate` 三档**：首解判定（横幅 + 硬收束 + run `stoppedReason=flag`）改读 flag 的证据与验证状态——默认 `evidence`（绑 `--artifact` 或已提交/已确认才算首解，防 worker 编造）；`accepted` 只认平台确认（防靶场诱饵）；`any` 保留旧行为。**rejected 三档都不算首解**；已贴横幅的旗标被判错时 `flags.jsonl` 补 `flag-status` 行，工作台灰显删除线 + 徽章「平台判错」且不计入「已解出」。无证据 candidate 不贴不收束，状态推进后下一次扫描补报，真旗不漏。工作台「首解门槛（防假旗）」三档按钮 + settings 键；`watch-arm` ledger 增 `gate` 字段。
+- **横幅状态徽章**：带证据 / 已提交 / 已确认 / 未验证 / 平台判错五态，悬浮提示解释各态含义。
+
+### Fixed
+
+- **tick 渲染不回显 cwd/challenge**（大检查抓出）：return JSON 早有、渲染文本漏，与 dispatch 不一致；渲染首行补「题 X · cwd Y」。
+- **run 渲染看不到 clamp 后的每轮上限**：limit=5 实际按 3 派单但文本无体现；补「每轮上限 N」。
+- **跨域拒绝码被宿主混淆成 400**（大检查抓出）：宿主 connection 围栏对跨域未登录请求抛异常，逃到宿主 webserver catch 统一答 400。围栏改 fail closed（抛错=拒绝），拒绝码由插件规范化 401/403；拒绝与不触达读写不变，自家 UI 放行不变。
+
+### Docs
+
+- `task reclaim --minutes` help 注明最小 1 分钟（0 按 1 计、非立即）；`task reopen` help 注明仅 claimed（done/dropped 不可 reopen）。README 补门槛/徽章截图与 fail-closed 说明。
+
+### 回归
+
+- Python 162；node 100（orchestrator 77 + workbench 18 + bootstrap 5）。新增：门槛 7 例（无证据不报/submitted 补报/rejected 不报/accepted 两态/any 旧行为/settings 覆盖/判错补账+watch-arm gate）、渲染回显 1 例、围栏 400 规范化与抛异常 fail closed 2 例、横幅状态合并 1 例、settings 门槛白名单 1 例。
+- 实机：全功能大检查六组 + GUI 全过；门槛五组全过；三修复复验与跨域复测全过（403/200/200、哈希不变）。
+
+---
+
 ## [1.14.0] - 2026-11-28
 
 借鉴 sapper-v2 的三项制度移植：预算进派单 prompt（软收敛）、黑板血缘边、按题尸检 lessons；硬闸与证据门一律不变。顺带修 chain 展示同边重复打印。
