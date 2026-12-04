@@ -33,7 +33,7 @@ const SETTINGS_KEYS = [
   "mode", "tier", "poolSize", "maxRunsPerHour", "burstRuns", "onQuota",
   "maxWaitMinutes", "stagnationLimit", "maxCostUsdPerHour", "maxRunsPerChallenge",
   "maxCostUsdPerChallenge", "workerUsdPerMinute", "estimateToActual", "costBasis",
-  "hardCancelOnFlag", "autoOpenPane", "currency", "usdToCny", "flagAlert",
+  "hardCancelOnFlag", "autoOpenPane", "currency", "usdToCny", "flagAlert", "firstSolveGate",
 ];
 
 // 数字键：UI 的 <input> 给的是字符串，resolveLimits 只认 number，写入前 coerce。
@@ -171,6 +171,8 @@ export function apply(ctx, config) {
 
     // 首解即报：orchestrator 检测到新 flag 即追加 flags.jsonl；这里读尾部供工作台横幅
     // 即时显示 flag 值（不用等主会话收束、不用人工点子代理）。
+    // kind=flag-status 行是「已贴横幅的旗标被平台判错」的状态更新：合并进对应旗标行
+    // （按 challenge+value），不单独占横幅条目；rejected 由客户端灰显「平台判错」。
     route("/api/muteki/flags", () => {
       let lines = [];
       try {
@@ -178,14 +180,24 @@ export function apply(ctx, config) {
       } catch {
         /* 还没有 flag 留痕 */
       }
-      const flags = [];
-      for (const line of lines.slice(-20)) {
+      const rows = [];
+      for (const line of lines) {
         try {
-          flags.push(JSON.parse(line));
+          const row = JSON.parse(line);
+          if (row && typeof row === "object") rows.push(row);
         } catch {
           /* 坏行跳过 */
         }
       }
+      const keyOf = (r) => (r.challenge || "") + "|" + (r.value || "");
+      const statusOf = new Map();
+      for (const r of rows) {
+        if (r.kind === "flag-status" && r.value) statusOf.set(keyOf(r), r.status);
+      }
+      const flags = rows
+        .filter((r) => r.kind !== "flag-status" && r.value)
+        .slice(-20)
+        .map((r) => ({ ...r, status: statusOf.get(keyOf(r)) || r.status || "candidate" }));
       return { flags: flags.reverse() };
     });
 

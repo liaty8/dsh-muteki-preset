@@ -152,6 +152,10 @@ export const Config = z.object({
     .boolean()
     .default(false)
     .comment("首解即报（抢速度）：新 flag 落账 flags.jsonl 供工作台横幅即时显示；attended 同时把 flag 探测加密到 1s 并在返回里提示主会话跳过 review 直接报 flag"),
+  firstSolveGate: z
+    .string()
+    .default("evidence")
+    .comment("首解门槛：evidence=带证据或已提交/已确认才算首解（防 worker 编造假旗）；accepted=只认平台确认（防靶场诱饵）；any=旧行为任何新 flag 都算。rejected 在三档下都不算首解；非法值回落 evidence"),
   claudeBin: z.string().default("claude"),
   claudeConfigDir: z.string().default(""),
   enabled: z.boolean().default(true),
@@ -209,7 +213,7 @@ export function apply(ctx, config) {
     "mode", "tier", "poolSize", "maxRunsPerHour", "burstRuns", "onQuota",
     "maxWaitMinutes", "stagnationLimit", "maxCostUsdPerHour", "maxRunsPerChallenge",
     "maxCostUsdPerChallenge", "workerUsdPerMinute", "estimateToActual", "costBasis",
-    "hardCancelOnFlag", "flagAlert",
+    "hardCancelOnFlag", "flagAlert", "firstSolveGate",
   ];
   const settingsFile = join(config.storageDir, "settings.json");
   // 数字键容错：工作台 <input> 可能写字符串，resolveLimits 只认 number，读时 coerce。
@@ -791,16 +795,76 @@ export function apply(ctx, config) {
   const flagValue = (flag) =>
     typeof flag === "string" ? flag : String(flag?.value ?? flag?.flag ?? flag);
 
+  // ── 首解门槛（v1.14.1）：假旗不该触发首解即报 ─────────────────────────────
+  // 黑板早有 flag 状态机（candidate/submitted/accepted/rejected）与证据绑定字段，
+  // 旧首解判定只取 value 不看它们，worker 编造/诱饵假旗也会贴横幅+收束。
+  // 现在判定读这两个字段：rejected 三档都不算；evidence 档要求带证据或已提交/已确认；
+  // accepted 档只认平台确认；any 档保留旧行为。状态推进后（candidate→submitted/accepted）
+  // 会在下一次扫描补报，不会漏真旗。
+  const flagStatus = (flag) => String(flag?.status ?? "candidate");
+  const flagEvidence = (flag) => {
+    const a = flag?.artifacts;
+    if (Array.isArray(a)) return a.length;
+    if (typeof a === "string" && a.trim() !== "") {
+      try {
+        const parsed = JSON.parse(a);
+        return Array.isArray(parsed) ? parsed.length : 1;
+      } catch {
+        return 1; // 非 JSON 的非空串也视为有绑定（旧库手写值）
+      }
+    }
+    return 0;
+  };
+  const solveGate = () => {
+    const g = cfg().firstSolveGate;
+    return g === "any" || g === "accepted" ? g : "evidence";
+  };
+  const isFirstSolve = (flag) => {
+    const st = flagStatus(flag);
+    if (st === "rejected") return false;
+    const g = solveGate();
+    if (g === "any") return true;
+    if (g === "accepted") return st === "accepted";
+    return st === "submitted" || st === "accepted" || flagEvidence(flag) > 0;
+  };
+  const solveFlags = (cwd) => knownFlags(cwd).filter(isFirstSolve);
+
   // 首解留痕：新 flag 一出现就追加 flags.jsonl，供工作台横幅即时读取（不用等主会话收束、
   // 不用人工点子代理）。seen 为去重集合；run/bulk/哨兵共用 seenFor(challenge)，同一条不重复落账。
-  const recordNewFlags = (challenge, values, seen) => {
-    for (const value of values) {
+  // 行内带 status/evidence，供横幅分级显示（未验证/已提交/已确认/平台判错）。
+  const recordNewFlags = (challenge, rows, seen) => {
+    for (const row of rows) {
+      const value = flagValue(row);
       if (seen.has(value)) continue;
       seen.add(value);
       try {
-        appendFileSync(flagsFile, JSON.stringify({ ts: Date.now(), challenge, value }) + "\n", "utf8");
+        appendFileSync(
+          flagsFile,
+          JSON.stringify({ ts: Date.now(), challenge, value, status: flagStatus(row), evidence: flagEvidence(row) > 0 }) + "\n",
+          "utf8",
+        );
       } catch {
         /* 留痕失败不阻断派单/收束 */
+      }
+    }
+  };
+  // 已贴过横幅的旗标被平台判错：补一行状态更新，工作台据此灰显「平台判错」，
+  // 且 rejected 不再参与首解判定（不会因它收束/再贴）。每个值只补一次。
+  const rejectedLogged = new Map(); // challenge → Set(value)
+  const recordRejected = (challenge, rows, seen) => {
+    let logged = rejectedLogged.get(challenge);
+    if (!logged) {
+      logged = new Set();
+      rejectedLogged.set(challenge, logged);
+    }
+    for (const row of rows) {
+      const value = flagValue(row);
+      if (flagStatus(row) !== "rejected" || !seen.has(value) || logged.has(value)) continue;
+      logged.add(value);
+      try {
+        appendFileSync(flagsFile, JSON.stringify({ ts: Date.now(), kind: "flag-status", challenge, value, status: "rejected" }) + "\n", "utf8");
+      } catch {
+        /* 留痕失败不阻断 */
       }
     }
   };
@@ -871,22 +935,23 @@ export function apply(ctx, config) {
   const hardCancelArmed = () => resolveLimits(cfg()).mode !== "bulk" && cfg().hardCancelOnFlag !== false;
   /** flag 路径专用：hardCancelOnFlag=false 时尊重配置不收 worker（用户中断路径不受此开关影响）。 */
   const cancelOnFlag = () => (cfg().hardCancelOnFlag !== false ? cancelAllWorkers("flag") : null);
-  /** 扫一次黑板：新 flag 落账横幅；仅 armed 时收束。tick 与「末个 worker 收尾」共用。 */
+  /** 扫一次黑板：过门槛的新 flag 落账横幅；仅 armed 时收束。tick 与「末个 worker 收尾」共用。 */
   const sweepWatch = () => {
     if (watchCwd === null || watchBaseline === null) return;
     const data = boardJson(watchCwd);
-    const vals = (Array.isArray(data?.flags) ? data.flags : []).map(flagValue);
+    const rows = Array.isArray(data?.flags) ? data.flags : [];
     // 用户中途 board use 切题：旧 baseline 对新题无效，重快照而不是误收束。
     const ch = typeof data?.challenge === "string" && data.challenge ? data.challenge : watchChallenge;
     if (ch !== watchChallenge) {
       watchChallenge = ch;
-      watchBaseline = new Set(vals);
+      watchBaseline = new Set(rows.filter(isFirstSolve).map(flagValue));
       return;
     }
-    const fresh = vals.filter((v) => !watchBaseline.has(v));
-    if (fresh.length === 0) return;
-    for (const v of fresh) watchBaseline.add(v);
-    recordNewFlags(watchChallenge, fresh, seenFor(watchChallenge));
+    recordRejected(ch, rows, seenFor(ch));
+    const freshRows = rows.filter((f) => isFirstSolve(f) && !watchBaseline.has(flagValue(f)));
+    if (freshRows.length === 0) return;
+    for (const f of freshRows) watchBaseline.add(flagValue(f));
+    recordNewFlags(watchChallenge, freshRows, seenFor(watchChallenge));
     if (hardCancelArmed()) cancelOnFlag();
   };
   const watchTick = () => {
@@ -900,7 +965,7 @@ export function apply(ctx, config) {
   /** 派单前调用：登记空时快照 baseline（极快 worker 可能在 startActivation 返回前就写回 flag）。 */
   const armWatch = (cwd, challenge) => {
     if (liveWorkers.size === 0 || challenge !== watchChallenge || cwd !== watchCwd) {
-      watchBaseline = new Set(knownFlags(cwd).map(flagValue));
+      watchBaseline = new Set(solveFlags(cwd).map(flagValue));
       watchCwd = cwd;
       watchChallenge = challenge;
     }
@@ -912,14 +977,14 @@ export function apply(ctx, config) {
     // 「mode 被工作台覆盖成 bulk / 开关被关」这类静默失效一眼可见。
     try {
       ctx.logger?.info?.(
-        "muteki: 旗标哨兵 cwd=%s challenge=%s baseline=%d mode=%s 首解cancel=%s",
-        cwd, challenge, watchBaseline.size, resolveLimits(cfg()).mode, hardCancelArmed() ? "on" : "off",
+        "muteki: 旗标哨兵 cwd=%s challenge=%s baseline=%d mode=%s 首解cancel=%s 门槛=%s",
+        cwd, challenge, watchBaseline.size, resolveLimits(cfg()).mode, hardCancelArmed() ? "on" : "off", solveGate(),
       );
     } catch { /* 日志不许抛 */ }
     // 桌面宿主会丢弃 console（logger 行不落盘）：同内容再记一笔 subagents.jsonl，保证可 grep 取证。
     logSubagent("watch-arm", {
       cwd, challenge, baseline: watchBaseline.size,
-      mode: resolveLimits(cfg()).mode, cancel: hardCancelArmed() ? "on" : "off",
+      mode: resolveLimits(cfg()).mode, cancel: hardCancelArmed() ? "on" : "off", gate: solveGate(),
     });
   };
   const trackWorker = (activation, parent, challenge, cwd) => {
@@ -1069,12 +1134,14 @@ ${budgetLine(challenge, remainingMs)}
     const flagSeen = seenFor(challenge);
     // 首解即报：run 级 baseline + 1s 旗标守望——worker 写回 flag 的瞬间就落账供横幅显示，
     // 不等该 worker 跑完（bulk 里别的题还在跑，人要先看到已解出的 flag）。
-    const bulkBaseline = new Set(knownFlags(cwd).map(flagValue));
+    const bulkBaseline = new Set(solveFlags(cwd).map(flagValue));
     let flagTimer = null;
     if (cfg().flagAlert) {
       flagTimer = setInterval(() => {
         try {
-          recordNewFlags(challenge, knownFlags(cwd).map(flagValue).filter((v) => !bulkBaseline.has(v)), flagSeen);
+          const rows = knownFlags(cwd);
+          recordRejected(challenge, rows, flagSeen);
+          recordNewFlags(challenge, rows.filter((f) => isFirstSolve(f) && !bulkBaseline.has(flagValue(f))), flagSeen);
         } catch {
           /* 守望失败不影响并发池 */
         }
@@ -1127,7 +1194,7 @@ ${budgetLine(challenge, remainingMs)}
           }
           const task = tasks.shift();
           // baseline 必须在派单**前**快照：极快 worker 可能在 startActivation 返回前就写回 flag
-          const baseline = new Set(knownFlags(cwd).map(flagValue));
+          const baseline = new Set(solveFlags(cwd).map(flagValue));
           const activation = await dispatchTask(task, parent, exec, cwd, args, "", challenge, { bulk: true });
           if (!activation) continue;
           attempts.set(task.id, (attempts.get(task.id) || 0) + 1);
@@ -1148,9 +1215,11 @@ ${budgetLine(challenge, remainingMs)}
         const item = pool.get(childId);
         pool.delete(childId);
         if (!item) continue;
-        const fresh = knownFlags(cwd).map(flagValue).filter((v) => !item.baseline.has(v));
-        for (const value of fresh) solvedFlags.add(value);
-        recordNewFlags(challenge, fresh, flagSeen);
+        const allRows = knownFlags(cwd);
+        const freshRows = allRows.filter((f) => isFirstSolve(f) && !item.baseline.has(flagValue(f)));
+        for (const f of freshRows) solvedFlags.add(flagValue(f));
+        recordRejected(challenge, allRows, flagSeen);
+        recordNewFlags(challenge, freshRows, flagSeen);
         // worker 没自己标 done：没到重试上限就释放回 open，到了就 drop
         let reopened = false;
         try {
@@ -1610,15 +1679,16 @@ ${budgetLine(challenge, remainingMs)}
       if (resolveLimits(cfg()).mode === "bulk") {
         return await runBulk(args, exec, parent, cwd, challenge, started);
       }
-      const baseline = new Set(knownFlags(cwd).map(flagValue));
+      const baseline = new Set(solveFlags(cwd).map(flagValue));
       const freshFlags = () =>
-        knownFlags(cwd).filter((flag) => !baseline.has(flagValue(flag)));
+        solveFlags(cwd).filter((flag) => !baseline.has(flagValue(flag)));
       // 检测到新 flag 的同时落账 flags.jsonl（工作台横幅即时可见）；
-      // seen 与哨兵/bulk 共用，同一条 flag 不会重复落账。
+      // seen 与哨兵/bulk 共用，同一条 flag 不会重复落账。rejected 补状态更新行。
       const alertFlags = () => {
-        const vals = freshFlags().map(flagValue);
-        recordNewFlags(challenge, vals, seenFor(challenge));
-        return vals;
+        const rows = freshFlags();
+        recordRejected(challenge, knownFlags(cwd), seenFor(challenge));
+        recordNewFlags(challenge, rows, seenFor(challenge));
+        return rows.map(flagValue);
       };
 
       const dispatched = [];

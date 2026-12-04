@@ -229,9 +229,9 @@ board.py context --all     # 跨题审计
 
 ### 5. 首解硬 cancel（全覆盖）
 
-本题一旦出现**新增** flag，立即收束**全部在跑 worker**——不只是 `muteki_run` 当前批次，`muteki_tick` / `muteki_dispatch` 派出的脱管 worker 也一样（活 worker 登记 + 旗标哨兵，`flagAlert` 开启时 1s 轮询、否则 2s）。收束 = `subagents.interrupt`（`kind: "ancestor"`）发信号 + receipt `dispose()` 硬收束兜底；中断失败不再静默，进 `subagents.jsonl` 的 `cancel-errors` 并在 run 返回的 `hardCancel.errors` 里报出。用户中断 run 时同样收束在跑 worker。`hardCancelOnFlag: false` 可关首解收束；**bulk 例外**——flag 按题归属，别的题还要打，不做全局收束。**留痕与收束解耦**：bulk / 关开关时哨兵仍把新 flag 落 `flags.jsonl` 点亮横幅，只是不收 worker；极快 worker 在首个 tick 前就写旗并结束时，收尾再扫一次保证横幅不丢。收束后同一对话即可 `board.py use` 切下一题继续，不用新开对话。
+本题一旦出现**新增** flag，立即收束**全部在跑 worker**——不只是 `muteki_run` 当前批次，`muteki_tick` / `muteki_dispatch` 派出的脱管 worker 也一样（活 worker 登记 + 旗标哨兵，`flagAlert` 开启时 1s 轮询、否则 2s）。收束 = `subagents.interrupt`（`kind: "ancestor"`）发信号 + receipt `dispose()` 硬收束兜底；中断失败不再静默，进 `subagents.jsonl` 的 `cancel-errors` 并在 run 返回的 `hardCancel.errors` 里报出。用户中断 run 时同样收束在跑 worker。`hardCancelOnFlag: false` 可关首解收束；**bulk 例外**——flag 按题归属，别的题还要打，不做全局收束。**留痕与收束解耦**：bulk / 关开关时哨兵仍把新 flag 落 `flags.jsonl` 点亮横幅，只是不收 worker；极快 worker 在首个 tick 前就写旗并结束时，收尾再扫一次保证横幅不丢。收束后同一对话即可 `board.py use` 切下一题继续，不用新开对话。**首解门槛（防假旗）**：首解判定（横幅 + 收束 + run `stoppedReason=flag`）读 flag 的证据与验证状态——默认 `firstSolveGate=evidence`（绑 `--artifact` 证据或已提交/已确认才算首解，防 worker 编造），可切 `accepted`（只认平台确认，防靶场诱饵）或 `any`（旧行为）；`rejected` 三档都不算首解，已贴横幅的被判错后 `flags.jsonl` 补 `flag-status` 行、工作台灰显「平台判错」。无证据 candidate 不贴不收束，状态推进后下一次扫描补报，真旗不漏。
 
-**cwd 与可观测**：派单省略 `cwd` 时默认用**会话工作目录**（`workingDirectory.ensure`，与子代理省略 cwd 同源），不再误读服务进程目录的板；`muteki_dispatch` / `muteki_tick` 返回与渲染回显实际 `cwd` + `challenge`，题名落成 `default` 一眼可见。每次武装哨兵记一笔 `subagents.jsonl` 的 `watch-arm`（cwd / challenge / baseline / mode / 首解cancel on/off）——桌面宿主丢弃插件 console，靠这笔 ledger 取证。
+**cwd 与可观测**：派单省略 `cwd` 时默认用**会话工作目录**（`workingDirectory.ensure`，与子代理省略 cwd 同源），不再误读服务进程目录的板；`muteki_dispatch` / `muteki_tick` 返回与渲染回显实际 `cwd` + `challenge`，题名落成 `default` 一眼可见。每次武装哨兵记一笔 `subagents.jsonl` 的 `watch-arm`（cwd / challenge / baseline / mode / 首解cancel on/off / 门槛 gate）——桌面宿主丢弃插件 console，靠这笔 ledger 取证。
 
 ### 6. 额度按题独立，且分「人主导 / 无人值守 / 靶场批量」三套
 
@@ -414,7 +414,8 @@ python scripts\selfcheck.py            # 可加 --profile desktop --dsh-home <�
 - **派单自动打开子代理实时对话 pane**（默认开、可关、最多 8 个）。
 - 账本快照：按题显示派单次数 / DeepSeek 估算成本 / 剩余令牌。
 - **路由有访问检查**：设置 / 账本 / 旗标等本机路由只拦**跨域 Origin**（浏览器里别的网页，防 DNS rebinding / 跨站调用），被拒 401/403、不触达读写；同源 / dsh-app / 无 Origin（工作台自身、本机工具）放行，不会误伤无浏览器登录态的 desktop webview 自家 UI。
-- **首解即报（可选开关，抢速度）**：行为区打开后，任一 worker 写出 flag，工作台顶部横幅**立刻显示 flag 值**（2s 轮询 `flags.jsonl`），不用等主会话收束、不用手动点子代理；人主导模式同时把 flag 探测加密到 1s，并在 run 返回里提示主会话跳过 review、立即报 flag / 提交。默认关，比赛时再开。
+- **首解即报（可选开关，抢速度）**：行为区打开后，任一 worker 写出**过门槛**的 flag，工作台顶部横幅**立刻显示 flag 值**（2s 轮询 `flags.jsonl`），不用等主会话收束、不用手动点子代理；人主导模式同时把 flag 探测加密到 1s，并在 run 返回里提示主会话跳过 review、立即报 flag / 提交。默认关，比赛时再开。
+  - **首解门槛（防假旗）**三档可切：带证据/已提交（默认）/ 只认平台确认 / 任何新旗（旧行为）。横幅每条带状态徽章（带证据 / 已提交 / 已确认 / 未验证 / 平台判错），被判错的灰显删除线、不计入「已解出」计数。
   - 每条 flag 右侧**固定位置**有复制 / 删除两个按钮：复制只复制 flag 值（不含时间）进剪贴板；删除 / 全部删除弹**工作台内居中确认模态**（琥珀警告标 + 取消暗色 / 删除红粉渐变，不用系统白框），确认后播滑出动画移除。flag 再长、侧栏再窄，按钮与时间都不被挤掉（长 flag 在左列自动换行）。删除只清工作台留痕 `flags.jsonl`，**不动黑板 flag**。
 
 在 DSH 右侧栏中的实际样子（靶场批量 + 稳妥档）：

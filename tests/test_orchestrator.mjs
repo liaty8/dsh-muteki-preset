@@ -33,6 +33,8 @@ const withHarness = async (options, fn) => {
 
 // ── 额度预设与显式覆盖（v1.6.0）──────────────────────────────────────────
 
+const FLAG_AID = "aflag0001-000000";
+
 test("resolveLimits: attended / unattended 两套预设", { skip: SKIP_REASON }, async () => {
   await withHarness({}, async (h) => {
     const { resolveLimits, PRESETS } = h.mod;
@@ -218,10 +220,11 @@ test("run: worker 写回 flag → 首解即停（回归）", { skip: SKIP_REASON
   await withHarness(
     {
       worker: async ({ board }) => {
-        board(["flag", "flag{test}", "--source", "mock-worker"]);
+        board(["flag", "flag{test}", "--source", "mock-worker", "--artifact", FLAG_AID]);
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       h.board(["use", "t-flag"]);
       h.seedTask("任务一");
       h.seedTask("任务二");
@@ -236,10 +239,11 @@ test("flagAlert: 首解即报返回 advice 且 flags.jsonl 留痕；关闭时无
   await withHarness(
     {
       worker: async ({ board }) => {
-        board(["flag", "flag{alert}", "--source", "mock-worker"]);
+        board(["flag", "flag{alert}", "--source", "mock-worker", "--artifact", FLAG_AID]);
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       h.board(["use", "t-alert"]);
       h.seedTask("任务一");
       writeJson(h.ledger("settings.json"), { flagAlert: true });
@@ -254,10 +258,11 @@ test("flagAlert: 首解即报返回 advice 且 flags.jsonl 留痕；关闭时无
   await withHarness(
     {
       worker: async ({ board }) => {
-        board(["flag", "flag{off}", "--source", "mock-worker"]);
+        board(["flag", "flag{off}", "--source", "mock-worker", "--artifact", FLAG_AID]);
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       h.board(["use", "t-alert-off"]);
       h.seedTask("任务一");
       const out = await h.call("muteki_run", { challenge: "t-alert-off", limit: 1, max_rounds: 5 });
@@ -573,10 +578,11 @@ test("stagnation: 出现 flag 时首解优先，不误判停滞", { skip: SKIP_R
     {
       config: { stagnationLimit: 1, burstRuns: 100, maxRunsPerHour: 100 },
       worker: async ({ board }) => {
-        board(["flag", "flag{test}", "--source", "mock-worker"]);
+        board(["flag", "flag{test}", "--source", "mock-worker", "--artifact", FLAG_AID]);
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       h.board(["use", "t-flagwin"]);
       h.seedTask("任务一");
       const out = await h.call("muteki_run", { challenge: "t-flagwin", limit: 1, max_rounds: 6 });
@@ -953,7 +959,7 @@ test("bulk: flag 按题归属，不触发全局首解停摆", { skip: SKIP_REASO
       worker: async ({ name, board }) => {
         const id = taskIdOf(name);
         if (id === "1") {
-          board(["flag", "flag{bulk-one}", "--source", "测试"]);
+          board(["flag", "flag{bulk-one}", "--source", "测试", "--artifact", FLAG_AID]);
         } else {
           await sleep(200);
         }
@@ -961,6 +967,7 @@ test("bulk: flag 按题归属，不触发全局首解停摆", { skip: SKIP_REASO
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       h.board(["use", "t-bulk-flag"]);
       h.seedTask("题一");
       h.seedTask("题二");
@@ -980,7 +987,7 @@ test("bulk+flagAlert: 旗标守望落账 + 返回 advice 提示先报 flag 跳�
       worker: async ({ name, board }) => {
         const id = taskIdOf(name);
         if (id === "1") {
-          board(["flag", "flag{bulk-alert}", "--source", "测试"]);
+          board(["flag", "flag{bulk-alert}", "--source", "测试", "--artifact", FLAG_AID]);
         } else {
           await sleep(200);
         }
@@ -988,6 +995,7 @@ test("bulk+flagAlert: 旗标守望落账 + 返回 advice 提示先报 flag 跳�
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       h.board(["use", "t-bulk-alert"]);
       h.seedTask("题一");
       h.seedTask("题二");
@@ -1014,10 +1022,11 @@ test("run: 返回体顶层键与 bulk 子键都在 output schema 声明（防 sc
   await withHarness(
     {
       worker: async ({ board }) => {
-        board(["flag", "flag{schema-a}", "--source", "t"]);
+        board(["flag", "flag{schema-a}", "--source", "t", "--artifact", FLAG_AID]);
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       h.board(["use", "t-schema-a"]);
       h.seedTask("一");
       writeJson(h.ledger("settings.json"), { flagAlert: true });
@@ -1032,11 +1041,12 @@ test("run: 返回体顶层键与 bulk 子键都在 output schema 声明（防 sc
     {
       config: { mode: "bulk", tier: "lite", flagAlert: true },
       worker: async ({ name, board }) => {
-        board(["flag", "flag{schema-b}", "--source", "t"]);
+        board(["flag", "flag{schema-b}", "--source", "t", "--artifact", FLAG_AID]);
         board(["task", "done", taskIdOf(name)]);
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       h.board(["use", "t-schema-b"]);
       h.seedTask("一");
       const out = await h.call("muteki_run", { challenge: "t-schema-b" });
@@ -1144,12 +1154,13 @@ test("hard cancel: tick 脱管 worker 写回 flag，哨兵自动收束（无需 
       worker: async ({ childId, board, cancelled }) => {
         if (childId !== "child-1") return;
         await sleep(1200);
-        board(["flag", "flag{watcher}", "--source", "t"]);
+        board(["flag", "flag{watcher}", "--source", "t", "--artifact", FLAG_AID]);
         const guard = Date.now() + 8000;
         while (!cancelled() && Date.now() < guard) await sleep(50);
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       h.board(["use", "t-watch"]);
       h.seedTask("脱管步骤");
       const tick = await h.call("muteki_tick", { limit: 1 });
@@ -1176,12 +1187,13 @@ test("hard cancel: run 首解时收束全部活 worker（含 tick 先派出的�
         const guard = Date.now() + 8000;
         if (childId === "child-1") {
           await sleep(1500);
-          board(["flag", "flag{both}", "--source", "t"]);
+          board(["flag", "flag{both}", "--source", "t", "--artifact", FLAG_AID]);
         }
         while (!cancelled() && Date.now() < guard) await sleep(50);
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       h.board(["use", "t-cancel-all"]);
       h.seedTask("脱管步骤");
       h.seedTask("run 批次步骤");
@@ -1206,10 +1218,11 @@ test("hard cancel: hardCancelOnFlag=false 尊重配置——不收束但仍留�
       config: { hardCancelOnFlag: false, flagAlert: true },
       worker: async ({ board }) => {
         await sleep(300);
-        board(["flag", "flag{nocancel}", "--source", "t"]);
+        board(["flag", "flag{nocancel}", "--source", "t", "--artifact", FLAG_AID]);
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       h.board(["use", "t-nocancel"]);
       h.seedTask("步骤");
       await h.call("muteki_tick", { limit: 1 });
@@ -1231,12 +1244,13 @@ test("hard cancel: interrupt 失败不再静默——errors 留痕 + dispose 兜
       interruptError: "UNAUTHORIZED（测试注入）",
       worker: async ({ board, cancelled }) => {
         await sleep(300);
-        board(["flag", "flag{err}", "--source", "t"]);
+        board(["flag", "flag{err}", "--source", "t", "--artifact", FLAG_AID]);
         const guard = Date.now() + 8000;
         while (!cancelled() && Date.now() < guard) await sleep(50);
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       h.board(["use", "t-cancelerr"]);
       h.seedTask("步骤");
       const out = await h.call("muteki_run", { challenge: "t-cancelerr", limit: 1 });
@@ -1258,7 +1272,7 @@ test("hard cancel: bulk 不做全局首解收束（别的题还要打）", { ski
       worker: async ({ childId, board }) => {
         if (childId === "child-1") {
           await sleep(300);
-          board(["flag", "flag{bulk1}", "--source", "t"]);
+          board(["flag", "flag{bulk1}", "--source", "t", "--artifact", FLAG_AID]);
           board(["task", "done", "1"]);
         } else {
           await sleep(1500);
@@ -1267,6 +1281,7 @@ test("hard cancel: bulk 不做全局首解收束（别的题还要打）", { ski
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       h.board(["use", "t-bulk-nocancel"]);
       h.seedTask("题一");
       h.seedTask("题二");
@@ -1286,12 +1301,13 @@ test("hard cancel: muteki_dispatch 自由派单同样被哨兵收束", { skip: S
       config: { flagAlert: true },
       worker: async ({ board, cancelled }) => {
         await sleep(1200);
-        board(["flag", "flag{dispatch}", "--source", "t"]);
+        board(["flag", "flag{dispatch}", "--source", "t", "--artifact", FLAG_AID]);
         const guard = Date.now() + 8000;
         while (!cancelled() && Date.now() < guard) await sleep(50);
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       h.board(["use", "t-dispatch-watch"]);
       const out = await h.call("muteki_dispatch", { prompt: "自由步骤：背景+预期证据+停止边界" });
       assert.equal(out.kind, "activation");
@@ -1311,12 +1327,13 @@ test("hard cancel: 工作台 settings.json 覆盖成 bulk 时，dispatch 仍留�
       config: { flagAlert: true }, // patch 意图 attended，被工作台遗留覆盖压成 bulk
       worker: async ({ board, cancelled }) => {
         await sleep(300);
-        board(["flag", "flag{bulkoverride}", "--source", "t"]);
+        board(["flag", "flag{bulkoverride}", "--source", "t", "--artifact", FLAG_AID]);
         const guard = Date.now() + 4000;
         while (!cancelled() && Date.now() < guard) await sleep(50);
       },
     },
     async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
       writeJson(h.ledger("settings.json"), { mode: "bulk" });
       h.board(["use", "t-bulk-override"]);
       const out = await h.call("muteki_dispatch", { prompt: "步骤：背景+证据+边界" });
@@ -1370,4 +1387,171 @@ test("lessons: 上次尸检教训自动注入派单 prompt", { skip: SKIP_REASON
     const p = h.activations[0].opts.prompt[0].text;
     assert.ok(p.includes("上次教训") && p.includes("爆破不可行"), "派单 prompt 应自动注入上次尸检教训");
   });
+});
+
+// ── 首解门槛（防假旗，v1.14.1）─────────────────────────────────────────────
+
+test("首解门槛: 无证据 candidate 不算首解（默认 evidence，不贴横幅不收束）", { skip: SKIP_REASON }, async () => {
+  await withHarness(
+    {
+      config: { burstRuns: 100, maxRunsPerHour: 100 },
+      worker: async ({ board }) => {
+        board(["flag", "flag{fake-noev}", "--source", "编造的"]);
+      },
+    },
+    async (h) => {
+      h.board(["use", "t-gate-noev"]);
+      h.seedTask("任务一");
+      const out = await h.call("muteki_run", { challenge: "t-gate-noev", limit: 1, max_rounds: 1 });
+      assert.notEqual(out.stoppedReason, "flag");
+      assert.deepEqual(out.flags, []);
+      assert.ok(!out.hardCancel, "假旗不应触发收束");
+      let lines = [];
+      try { lines = readFileSync(h.ledger("flags.jsonl"), "utf8").trim().split("\n").filter(Boolean); } catch { /* 无留痕 */ }
+      assert.ok(!lines.some((l) => l.includes("flag{fake-noev}")), "无证据假旗不贴横幅");
+    },
+  );
+});
+
+test("首解门槛: submitted 无证据也算首解（状态推进补报）", { skip: SKIP_REASON }, async () => {
+  await withHarness(
+    {
+      config: { burstRuns: 100, maxRunsPerHour: 100 },
+      worker: async ({ board }) => {
+        const r = board(["flag", "flag{submitted}", "--source", "t"]);
+        const id = r.stdout.match(/g(\d+)/)[1];
+        board(["flagstatus", id, "--set", "submitted"]);
+      },
+    },
+    async (h) => {
+      h.board(["use", "t-gate-submitted"]);
+      h.seedTask("任务一");
+      const out = await h.call("muteki_run", { challenge: "t-gate-submitted", limit: 1, max_rounds: 3 });
+      assert.equal(out.stoppedReason, "flag");
+      assert.deepEqual(out.flags, ["flag{submitted}"]);
+    },
+  );
+});
+
+test("首解门槛: rejected 带证据也不算首解", { skip: SKIP_REASON }, async () => {
+  await withHarness(
+    {
+      config: { burstRuns: 100, maxRunsPerHour: 100 },
+      worker: async ({ board }) => {
+        const r = board(["flag", "flag{decoy}", "--source", "靶场诱饵", "--artifact", FLAG_AID]);
+        const id = r.stdout.match(/g(\d+)/)[1];
+        board(["flagstatus", id, "--set", "rejected", "--note", "平台判错"]);
+      },
+    },
+    async (h) => {
+      h.makeArtifact(FLAG_AID, "decoy output");
+      h.board(["use", "t-gate-rejected"]);
+      h.seedTask("任务一");
+      const out = await h.call("muteki_run", { challenge: "t-gate-rejected", limit: 1, max_rounds: 1 });
+      assert.notEqual(out.stoppedReason, "flag");
+      assert.deepEqual(out.flags, []);
+    },
+  );
+});
+
+test("首解门槛: accepted 档只认平台确认（带证据 candidate 不报，accepted 才报）", { skip: SKIP_REASON }, async () => {
+  await withHarness(
+    {
+      config: { firstSolveGate: "accepted", burstRuns: 100, maxRunsPerHour: 100 },
+      worker: async ({ board }) => {
+        board(["flag", "flag{ev-candidate}", "--source", "t", "--artifact", FLAG_AID]);
+      },
+    },
+    async (h) => {
+      h.makeArtifact(FLAG_AID, "real output");
+      h.board(["use", "t-gate-acc-no"]);
+      h.seedTask("任务一");
+      const out = await h.call("muteki_run", { challenge: "t-gate-acc-no", limit: 1, max_rounds: 1 });
+      assert.notEqual(out.stoppedReason, "flag");
+    },
+  );
+  await withHarness(
+    {
+      config: { firstSolveGate: "accepted", burstRuns: 100, maxRunsPerHour: 100 },
+      worker: async ({ board }) => {
+        const r = board(["flag", "flag{confirmed}", "--source", "t", "--artifact", FLAG_AID]);
+        const id = r.stdout.match(/g(\d+)/)[1];
+        board(["flagstatus", id, "--set", "accepted", "--verified-by", "平台回显 correct"]);
+      },
+    },
+    async (h) => {
+      h.makeArtifact(FLAG_AID, "real output");
+      h.board(["use", "t-gate-acc-yes"]);
+      h.seedTask("任务一");
+      const out = await h.call("muteki_run", { challenge: "t-gate-acc-yes", limit: 1, max_rounds: 3 });
+      assert.equal(out.stoppedReason, "flag");
+      assert.deepEqual(out.flags, ["flag{confirmed}"]);
+    },
+  );
+});
+
+test("首解门槛: any 档保留旧行为（无证据 candidate 也报）", { skip: SKIP_REASON }, async () => {
+  await withHarness(
+    {
+      config: { firstSolveGate: "any", burstRuns: 100, maxRunsPerHour: 100 },
+      worker: async ({ board }) => {
+        board(["flag", "flag{legacy}", "--source", "t"]);
+      },
+    },
+    async (h) => {
+      h.board(["use", "t-gate-any"]);
+      h.seedTask("任务一");
+      const out = await h.call("muteki_run", { challenge: "t-gate-any", limit: 1, max_rounds: 3 });
+      assert.equal(out.stoppedReason, "flag");
+      assert.deepEqual(out.flags, ["flag{legacy}"]);
+    },
+  );
+});
+
+test("首解门槛: settings.json 覆盖 firstSolveGate 运行时生效", { skip: SKIP_REASON }, async () => {
+  await withHarness(
+    {
+      config: { burstRuns: 100, maxRunsPerHour: 100 },
+      worker: async ({ board }) => {
+        board(["flag", "flag{override-any}", "--source", "t"]);
+      },
+    },
+    async (h) => {
+      writeJson(h.ledger("settings.json"), { firstSolveGate: "any" });
+      h.board(["use", "t-gate-override"]);
+      h.seedTask("任务一");
+      const out = await h.call("muteki_run", { challenge: "t-gate-override", limit: 1, max_rounds: 3 });
+      assert.equal(out.stoppedReason, "flag");
+    },
+  );
+});
+
+test("假旗被判错: 已贴横幅补 flag-status 行；watch-arm 记门槛", { skip: SKIP_REASON }, async () => {
+  await withHarness(
+    {
+      config: { flagAlert: true, hardCancelOnFlag: false },
+      worker: async ({ board }) => {
+        const r = board(["flag", "flag{late-rej}", "--source", "t", "--artifact", FLAG_AID]);
+        const id = r.stdout.match(/g(\d+)/)[1];
+        await sleep(1500);
+        board(["flagstatus", id, "--set", "rejected", "--note", "平台判错"]);
+      },
+    },
+    async (h) => {
+      h.makeArtifact(FLAG_AID, "decoy output");
+      h.board(["use", "t-gate-laterej"]);
+      const out = await h.call("muteki_dispatch", { prompt: "自由步骤：背景+预期证据+停止边界" });
+      assert.equal(out.kind, "activation");
+      await h.activations[0].result;
+      await sleep(300);
+      const lines = readFileSync(h.ledger("flags.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((x) => JSON.parse(x));
+      const base = lines.find((r) => r.value === "flag{late-rej}" && r.kind !== "flag-status");
+      assert.ok(base, "带证据候选应先贴横幅");
+      assert.equal(base.status, "candidate");
+      assert.equal(base.evidence, true);
+      assert.ok(lines.some((r) => r.kind === "flag-status" && r.value === "flag{late-rej}" && r.status === "rejected"), "判错后应补状态更新行");
+      const arm = readFileSync(h.ledger("subagents.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((x) => JSON.parse(x)).find((r) => r.kind === "watch-arm");
+      assert.equal(arm.gate, "evidence");
+    },
+  );
 });

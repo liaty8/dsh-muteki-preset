@@ -135,6 +135,12 @@ window.__ModuleLoader__.load({
       ".mw-flag .body{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}",
       ".mw-flag .v{font:700 12.5px/1.4 ui-monospace,'Cascadia Code',Consolas,monospace;color:#eafff5;word-break:break-all}",
       ".mw-flag .meta{font-size:10.5px;color:var(--dim)}",
+      ".mw-flag .st{align-self:flex-start;font:700 9.5px/1 ui-monospace,monospace;letter-spacing:.05em;border-radius:5px;padding:3px 6px;border:1px solid rgba(52,211,153,.45);color:var(--green);white-space:nowrap}",
+      ".mw-flag .st-submitted{border-color:rgba(96,165,250,.5);color:#93c5fd}",
+      ".mw-flag .st-candidate{border-color:rgba(251,191,36,.5);color:var(--amber)}",
+      ".mw-flag.bad{opacity:.55;filter:grayscale(.7)}",
+      ".mw-flag.bad .v{text-decoration:line-through}",
+      ".mw-flag.bad .st{border-color:rgba(248,113,113,.55);color:#fca5a5}",
       ".mw-flag .acts{flex:none;display:flex;gap:6px;align-items:center;padding-top:1px}",
       ".mw-flag .act{cursor:pointer;border:1px solid var(--line);background:transparent;color:var(--dim);border-radius:6px;padding:2px 8px;font-size:11px;line-height:1.4}",
       ".mw-flag .act:hover{color:var(--cyan);border-color:var(--cyan)}",
@@ -225,6 +231,8 @@ window.__ModuleLoader__.load({
       if (o.tier) out.tier = o.tier;
       else if (hasNums(o)) out.tier = tierOf(o);
       if (o.flagAlert) out.flagAlert = true;
+      // 首解门槛三档；非法/缺省回落 evidence（与 orchestrator 同默认）。
+      if (o.firstSolveGate === "any" || o.firstSolveGate === "accepted" || o.firstSolveGate === "evidence") out.firstSolveGate = o.firstSolveGate;
       out.autoOpenPane = o.autoOpenPane !== false;
       out.currency = o.currency === "USD" ? "USD" : "CNY";
       out.usdToCny = Number(o.usdToCny) > 0 ? Number(o.usdToCny) : 7.2;
@@ -308,7 +316,7 @@ window.__ModuleLoader__.load({
             setStored(s);
             setDraft(function (prev) {
               if (prev) return prev; // 已有草稿不覆盖
-              var base = { mode: s.mode || "attended", autoOpenPane: s.autoOpenPane !== false, flagAlert: s.flagAlert === true, currency: s.currency === "USD" ? "USD" : "CNY", usdToCny: Number(s.usdToCny) > 0 ? Number(s.usdToCny) : 7.2 };
+              var base = { mode: s.mode || "attended", autoOpenPane: s.autoOpenPane !== false, flagAlert: s.flagAlert === true, firstSolveGate: (s.firstSolveGate === "any" || s.firstSolveGate === "accepted") ? s.firstSolveGate : "evidence", currency: s.currency === "USD" ? "USD" : "CNY", usdToCny: Number(s.usdToCny) > 0 ? Number(s.usdToCny) : 7.2 };
               if (s.tier) base.tier = s.tier;
               if (hasNums(s)) { NUMKEYS.forEach(function (k) { if (s[k] !== undefined) base[k] = s[k]; }); if (s.costBasis) base.costBasis = s.costBasis; }
               // 无覆盖时默认「人主导 + 跟随预设」：推荐档只以 badge 标示，
@@ -481,16 +489,21 @@ window.__ModuleLoader__.load({
         flagAlertOn && flags.length > 0
           ? h("div", { className: "mw-flags" },
               h("div", { className: "mw-flags-h" },
-                h("span", null, "🚩 首解即报 · 已解出 " + flags.length + " 题"),
+                h("span", null, "🚩 首解即报 · 已解出 " + flags.filter(function (f) { return f.status !== "rejected"; }).length + " 题"),
                 h(Tip, { text: "删除全部旗标留痕（仅 flags.jsonl，不动黑板 flag），会先弹确认。" },
                   h("button", { className: "mw-flag-clear", onClick: clearFlags }, "全部删除"))),
               flags.map(function (f) {
                 var key = flagKey(f);
                 var out = removing.indexOf(key) >= 0;
-                return h("div", { className: "mw-flag" + (out ? " out" : ""), key: key },
+                var st = f.status || "candidate";
+                var bad = st === "rejected";
+                var stLabel = bad ? "平台判错" : st === "accepted" ? "已确认" : st === "submitted" ? "已提交" : (f.evidence ? "带证据" : "未验证");
+                return h("div", { className: "mw-flag" + (out ? " out" : "") + (bad ? " bad" : ""), key: key },
                   h("div", { className: "body" },
                     h("span", { className: "v" }, f.value),
                     h("span", { className: "meta" }, (f.challenge || "") + " · " + (f.ts ? new Date(f.ts).toLocaleTimeString() : ""))),
+                  h(Tip, { text: bad ? "平台判错（rejected）：不再算首解，仅留痕供复核。" : st === "accepted" ? "平台回显确认（accepted）。" : st === "submitted" ? "已提交平台（submitted），等判定。" : f.evidence ? "候选旗标，已绑定真实回显证据。" : "候选旗标，未绑定证据：any 门槛下才会贴出，建议补 --artifact 或推进 flagstatus。" },
+                    h("span", { className: "st st-" + st }, stLabel)),
                   h("span", { className: "acts" },
                     h(Tip, { text: "复制 flag 到剪贴板。" },
                       h("button", {
@@ -561,6 +574,22 @@ window.__ModuleLoader__.load({
                 role: "switch", "aria-checked": !!draft.flagAlert,
                 onClick: function () { set("flagAlert", !draft.flagAlert); },
               }))),
+          h(Tip, { text: "首解门槛（防假旗）：带证据/已提交=flag 绑了真实回显证据或已提交平台才算首解（防 worker 编造）；只认平台确认=flagstatus 到 accepted 才报（连靶场诱饵也防）；任何新旗=旧行为。rejected 在三档下都不算首解，已贴的会灰显「平台判错」。" },
+            h("div", { className: "mw-row", style: { marginTop: 8 } },
+              h("div", null, h("div", { className: "lb" }, "首解门槛（防假旗）"), h("div", { className: "ds" }, "假旗不贴横幅、不收束 worker；真旗状态推进后补报")),
+              h("div", { style: { marginLeft: "auto", display: "flex", gap: 6 } },
+                [
+                  { id: "evidence", nm: "带证据/已提交", ds: "默认：防编造假旗" },
+                  { id: "accepted", nm: "只认平台确认", ds: "最严：防靶场诱饵" },
+                  { id: "any", nm: "任何新旗", ds: "旧行为" },
+                ].map(function (g) {
+                  return h(Tip, { key: g.id, text: g.nm + "：" + g.ds + "。点击切换首解门槛。" },
+                    h("button", {
+                      className: "mw-follow" + ((draft.firstSolveGate || "evidence") === g.id ? " on" : ""),
+                      style: { marginTop: 0 },
+                      onClick: function () { set("firstSolveGate", g.id); },
+                    }, g.nm));
+                })))),
           h("div", { className: "mw-row", style: { marginTop: 8 } },
             h("div", null, h("div", { className: "lb" }, "计价货币"), h("div", { className: "ds" }, "DSH/DeepSeek 按人民币计费；内部估算仍为美元标价，按汇率换算显示")),
             h("div", { style: { marginLeft: "auto", display: "flex", gap: 6 } },

@@ -260,3 +260,33 @@ test("workbench: flagAlert 可保存可收回（首解即报开关回归）", { 
     assert.equal(off.json.data.settings.flagAlert, undefined, "全量替换：省略即收回");
   });
 });
+test("workbench: flags 路由合并 flag-status 更新行（rejected 灰显数据源，不占横幅条目）", { skip: SKIP_REASON }, async () => {
+  await withServer({}, async (s) => {
+    writeFileSync(
+      join(s.storageDir, "flags.jsonl"),
+      [
+        JSON.stringify({ ts: 1, challenge: "a", value: "flag{1}", status: "candidate", evidence: true }),
+        JSON.stringify({ ts: 2, challenge: "a", value: "flag{2}", status: "submitted", evidence: false }),
+        JSON.stringify({ ts: 3, kind: "flag-status", challenge: "a", value: "flag{1}", status: "rejected" }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    const get = await s.call("/api/muteki/flags");
+    assert.equal(get.json.data.flags.length, 2, "状态更新行不单独占横幅");
+    const byValue = Object.fromEntries(get.json.data.flags.map((f) => [f.value, f]));
+    assert.equal(byValue["flag{1}"].status, "rejected");
+    assert.equal(byValue["flag{2}"].status, "submitted");
+  });
+});
+
+test("workbench: settings 白名单含 firstSolveGate（三档可写、收回即删）", { skip: SKIP_REASON }, async () => {
+  await withServer({}, async (s) => {
+    const post = await s.call("/api/muteki/settings", "POST", { firstSolveGate: "accepted" });
+    assert.equal(post.json.data.settings.firstSolveGate, "accepted");
+    const get = await s.call("/api/muteki/settings");
+    assert.equal(get.json.data.settings.firstSolveGate, "accepted");
+    await s.call("/api/muteki/settings", "POST", {});
+    const get2 = await s.call("/api/muteki/settings");
+    assert.ok(!("firstSolveGate" in get2.json.data.settings), "replace 语义：省略即收回");
+  });
+});

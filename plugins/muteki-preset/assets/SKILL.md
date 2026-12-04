@@ -199,6 +199,8 @@ priority：1 低 / 2 中 / 3 高。`task claim` 只在 open 状态成功，抢�
 {{PYTHON}} {{BOARD_PY}} report --json
 ```
 
+**首解门槛（防假旗）**：编排器的首解判定（横幅 + 硬收束 + run `stoppedReason=flag`）读 flag 的**证据与验证状态**，不只值：默认 `firstSolveGate=evidence`——绑了 `--artifact` 证据、或状态推进到 submitted/accepted 才算首解；`accepted` 只认平台确认（连靶场诱饵也防）；`any` 保留旧行为。**rejected 在三档下都不算首解**；已贴横幅的旗标被判错时 `flags.jsonl` 补一行 `flag-status`，工作台灰显「平台判错」。无证据的 candidate 假旗不贴不收束；状态推进后（补证据 / submitted / accepted）下一次扫描补报，真旗不会漏。门槛在工作台「首解门槛（防假旗）」切换，或写 settings.json 的 `firstSolveGate`。
+
 `search` 覆盖 fact / deadend / flag / **task / review**（按题隔离，`--all` 跨题）。
 `read` 支持 `f3` / `d2` / `g1` / `r1` / **`t2`** / `a<证据id>`，输出该条记录的全部字段；若该记录有血缘边会附 `lineage:` 段。`chain <id>` 双向吐攻击链（限深防环、同边只打印一次）。`link` 的 kind 仅 `derived_from` / `proves` / `disproves`，src/dst 必须存在且属当前题，重复边幂等不重记。`lessons` 生成/查看本题尸检教训（死路/复核/flag/可复用结论），`report` 也会自动写一份，下次派单自动注入。
 
