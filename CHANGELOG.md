@@ -10,6 +10,26 @@
 
 ---
 
+## [1.14.2] - 2026-12-13
+
+自主审查抓出的五项修复：按题隔离、文件路径安全、证据补绑、设置保存不丢键、跨域围栏补回环校验。
+
+### Fixed
+
+- **`read` 绕过按题隔离**：`read f1` 在 B 题下会完整打印 A 题记录且退出码 0（`link` / `chain` / `flagstatus` 都校验了题名，只有 `read` 漏）。五处查询加题名条件，别题记录统一「没有 {id}」+ exit 1；跨题回看走 `context --all` / `report --all`。
+- **`lessons` 文件名直接拼题名**：题名含 `/` 会崩（FileNotFoundError），含 `../` 会把文件写到黑板目录之外。题名先净化（路径分隔符与 Windows 保留字符→`_`、折叠 `..`、去尾点空格、限 64 字），编排器用同一规则读取；`lessons` 写盘失败报 stderr + exit 2，`report` 自动写失败不再静默吞掉。
+- **已登记 flag 无法补证据**：同题同值再带 `--artifact` 原本直接「未重复记录」返回，`artifacts` 永远为空；配合默认 `firstSolveGate=evidence`，先无证据登记的真旗会被永久当假旗。现在补绑证据并提示「已补证据」（写 `flag_evidence` 事件）。
+- **工作台保存静默丢掉 UI 未托管的覆盖键**：UI 没有控件的 `hardCancelOnFlag` / `onQuota` / `maxWaitMinutes` / `workerUsdPerMinute` / `estimateToActual` 点一次保存就永久丢失且界面显示「已同步」。改为省略=保留原值；UI 托管的键仍是省略=收回（flagAlert off、数值清空=follow）。
+- **跨域围栏不校验 Host 是回环地址**：DNS rebinding（evil.com 解析到 127.0.0.1）可让 origin=host=evil.com:port 骗过同源判定，读 flags/账本、写 settings、清空 flags.jsonl。同源放行现在要求 Host ∈ localhost / 127.0.0.1 / [::1]。
+- **首解 advice 引用不存在的工具**：文案里的「有平台配置用 muteki_submit」改为「有平台提交能力则提交」。
+
+### 回归
+
+- Python board 127；node 104（orchestrator 79 + workbench 20 + bootstrap 5）。新增：read 跨题隔离 2、lessons 净化 2、flag 补证据 2、lessons 净化注入 1、advice 文案 1、未托管键保留 1、rebinding 防护 1。
+- 实机六组全过：别题记录读不到且 exit 1；斜杠题名不崩、`..` 不逃逸；补证据落库且带证据旗照常首解；未托管键保留、托管键照常收回；rebinding 403、其余 200、settings 哈希不变；advice 不提不存在的工具。
+
+---
+
 ## [1.14.1] - 2026-12-04
 
 防假旗首解门槛 + 全功能大检查抓出的三处可观测/安全语义修复。硬闸与证据门不变。
