@@ -310,3 +310,25 @@ test("workbench: connection 围栏抛异常时 fail closed 403（不被宿主 ca
     assert.ok(!existsSync(join(s.storageDir, "settings.json")), "被拒请求不应写盘");
   });
 });
+
+test("workbench: 保存不丢 UI 未托管的覆盖键（省略=保留；托管键仍省略=收回）", { skip: SKIP_REASON }, async () => {
+  await withServer({}, async (s) => {
+    await s.call("/api/muteki/settings", "POST", { mode: "attended", flagAlert: true, hardCancelOnFlag: false, onQuota: "stop" });
+    const post = await s.call("/api/muteki/settings", "POST", { mode: "bulk" });
+    assert.equal(post.json.data.settings.mode, "bulk");
+    assert.equal(post.json.data.settings.hardCancelOnFlag, false, "未托管键应保留");
+    assert.equal(post.json.data.settings.onQuota, "stop", "未托管键应保留");
+    assert.ok(!("flagAlert" in post.json.data.settings), "托管键省略=收回不变");
+    const onDisk = JSON.parse(readFileSync(join(s.storageDir, "settings.json"), "utf8"));
+    assert.equal(onDisk.hardCancelOnFlag, false);
+  });
+});
+
+test("workbench: Host 非回环时同源也不放行（DNS rebinding 防护）", { skip: SKIP_REASON }, async () => {
+  await withServer({}, async (s) => {
+    const evil = await rawCall(s, "/api/muteki/flags", "GET", undefined, { origin: "http://evil.com:41537", host: "evil.com:41537" });
+    assert.equal(evil.statusCode, 403, "rebinding 的同源必须被拒");
+    const ok = await rawCall(s, "/api/muteki/flags", "GET", undefined, { origin: "http://127.0.0.1:41537", host: "127.0.0.1:41537" });
+    assert.equal(ok.statusCode, 200, "真回环同源照常放行");
+  });
+});

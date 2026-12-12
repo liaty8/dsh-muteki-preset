@@ -36,6 +36,11 @@ const SETTINGS_KEYS = [
   "hardCancelOnFlag", "autoOpenPane", "currency", "usdToCny", "flagAlert", "firstSolveGate",
 ];
 
+// 工作台 UI 不托管（无控件）但编排器会读的覆盖键：保存时省略=保留原值，不当作收回。
+const UNMANAGED_KEYS = [
+  "hardCancelOnFlag", "onQuota", "maxWaitMinutes", "workerUsdPerMinute", "estimateToActual",
+];
+
 // 数字键：UI 的 <input> 给的是字符串，resolveLimits 只认 number，写入前 coerce。
 const NUMERIC_KEYS = new Set([
   "poolSize", "maxRunsPerHour", "burstRuns", "maxWaitMinutes", "stagnationLimit",
@@ -117,8 +122,12 @@ export function apply(ctx, config) {
           // （实机「保存不了」的根因）。跨域请求才问 connection，问不到就直接 403。
           const origin = req.headers?.origin || "";
           const host = req.headers?.host || "";
+          // 同源放行还要求 Host 是回环地址：否则 DNS rebinding（evil.com 解析到
+          // 127.0.0.1）会让 origin=host=evil.com:port 骗过 endsWith 判定，把只读围栏
+          // 变成可写绕过（读 flags/账本、写 settings、清 flags.jsonl）。
+          const loopback = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
           const local =
-            !origin || origin.startsWith("dsh-app:") || origin.endsWith("://" + host);
+            !origin || origin.startsWith("dsh-app:") || (loopback && origin.endsWith("://" + host));
           if (!local) {
             // 实机抓出：宿主 connection 围栏对跨域未登录请求会**抛异常**，逃到宿主
             // webserver 的 catch 被统一答 400（语义混淆）。fail closed：抛错=视为拒绝，
@@ -156,6 +165,15 @@ export function apply(ctx, config) {
         const next = {};
         for (const key of SETTINGS_KEYS) {
           if (body[key] !== undefined && body[key] !== null && body[key] !== "") next[key] = coerce(key, body[key]);
+        }
+        // 工作台 UI 没有控件的覆盖键：POST 省略它们不等于「收回」，而是「不动」——
+        // 否则点一次保存就静默丢掉手工设的 hardCancelOnFlag / onQuota 等（UI 还显示已同步）。
+        // UI 托管的键仍是省略=收回的 replace 语义（flagAlert off、数值清空=follow）。
+        const existing = readJsonSafe(settingsFile) || {};
+        for (const key of UNMANAGED_KEYS) {
+          if (key in next) continue;
+          const prev = existing[key];
+          if (prev !== undefined && prev !== null && prev !== "") next[key] = coerce(key, prev);
         }
         writeFileSync(settingsFile, JSON.stringify(next, null, 2) + "\n", "utf8");
         return { settings: next, file: settingsFile };

@@ -1570,3 +1570,33 @@ test("渲染: tick 回显 cwd/challenge、run 回显每轮上限（clamp 可见�
     assert.match(runText, /每轮上限 3/);
   });
 });
+
+test("lessons: 题名含路径分隔符时按净化后的文件名注入（与 board.py _safe_name 一致）", { skip: SKIP_REASON }, async () => {
+  await withHarness({ worker: async () => {} }, async (h) => {
+    h.board(["use", "web/sub"]);
+    mkdirSync(join(h.ws, ".muteki-board"), { recursive: true });
+    writeFileSync(join(h.ws, ".muteki-board", "lessons-web_sub.md"), "# lessons-web_sub\n## 已排除方向\n- d1 爆破不可行\n", "utf8");
+    await h.call("muteki_dispatch", { prompt: "步骤：背景+证据+边界" });
+    const p = h.activations[0].opts.prompt[0].text;
+    assert.ok(p.includes("上次教训") && p.includes("爆破不可行"), "净化后的 lessons 文件应被注入");
+  });
+});
+
+test("首解 advice 不引用不存在的 muteki_submit 工具", { skip: SKIP_REASON }, async () => {
+  await withHarness(
+    {
+      config: { flagAlert: true, burstRuns: 100, maxRunsPerHour: 100 },
+      worker: async ({ board }) => {
+        board(["flag", "flag{advice}", "--source", "t", "--artifact", FLAG_AID]);
+      },
+    },
+    async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
+      h.board(["use", "t-advice"]);
+      h.seedTask("任务一");
+      const out = await h.call("muteki_run", { challenge: "t-advice", limit: 1, max_rounds: 2 });
+      assert.equal(out.stoppedReason, "flag");
+      assert.ok(out.advice && !out.advice.includes("muteki_submit"), "advice 不应点名不存在的工具");
+    },
+  );
+});

@@ -673,6 +673,30 @@ def cmd_flag(args: argparse.Namespace) -> int:
     ).fetchone()
     if existing:
         if str(existing["challenge"]) == ch:
+            # 同题同值再带 --artifact：补绑证据（先无证据登记、后补证据的路径）。
+            # 不补的话 firstSolveGate=evidence 默认档会把这条真旗永久当假旗。
+            if artifacts:
+                row = conn.execute(
+                    "SELECT artifacts, source FROM flags WHERE id = ?", (existing["id"],)
+                ).fetchone()
+                try:
+                    cur_arts = [a for a in json.loads(row["artifacts"] or "[]") if isinstance(a, str)]
+                except (ValueError, TypeError):
+                    cur_arts = []
+                merged = list(dict.fromkeys([*cur_arts, *artifacts]))
+                if merged != cur_arts or (args.source and not row["source"]):
+                    conn.execute(
+                        "UPDATE flags SET artifacts = ?, source = COALESCE(source, ?) WHERE id = ?",
+                        (json.dumps(merged), args.source, existing["id"]),
+                    )
+                    record(
+                        conn,
+                        "flag_evidence",
+                        {"challenge": ch, "id": int(existing["id"]), "value": args.value, "artifacts": merged},
+                    )
+                    conn.commit()
+                    print(f"g{existing['id']} 已存在，已补证据（{', '.join(merged)}）")
+                    return 0
             print(f"g{existing['id']} 已存在，未重复记录")
         else:
             print(
@@ -1203,16 +1227,19 @@ def cmd_read(args: argparse.Namespace) -> int:
     if not number.isdigit():
         print(f"无法解析 id：{args.id}", file=sys.stderr)
         return 2
+    # 按题隔离：read 只读当前题的记录（与 link/chain/flagstatus 一致），
+    # 否则在 B 题下 read f1 会完整打印 A 题的记录且退出码 0。
+    ch = current_challenge(conn)
     if prefix == "f":
-        row = conn.execute("SELECT * FROM facts WHERE id = ?", (int(number),)).fetchone()
+        row = conn.execute("SELECT * FROM facts WHERE id = ? AND challenge = ?", (int(number), ch)).fetchone()
     elif prefix == "d":
-        row = conn.execute("SELECT * FROM deadends WHERE id = ?", (int(number),)).fetchone()
+        row = conn.execute("SELECT * FROM deadends WHERE id = ? AND challenge = ?", (int(number), ch)).fetchone()
     elif prefix == "g":
-        row = conn.execute("SELECT * FROM flags WHERE id = ?", (int(number),)).fetchone()
+        row = conn.execute("SELECT * FROM flags WHERE id = ? AND challenge = ?", (int(number), ch)).fetchone()
     elif prefix == "r":
-        row = conn.execute("SELECT * FROM reviews WHERE id = ?", (int(number),)).fetchone()
+        row = conn.execute("SELECT * FROM reviews WHERE id = ? AND challenge = ?", (int(number), ch)).fetchone()
     elif prefix == "t":
-        row = conn.execute("SELECT * FROM tasks WHERE id = ?", (int(number),)).fetchone()
+        row = conn.execute("SELECT * FROM tasks WHERE id = ? AND challenge = ?", (int(number), ch)).fetchone()
     else:
         print(f"未知前缀：{prefix}", file=sys.stderr)
         return 2
@@ -1222,7 +1249,6 @@ def cmd_read(args: argparse.Namespace) -> int:
     for key in row.keys():
         print(f"{key}: {row[key]}")
     canonical = f"{prefix}{number}"
-    ch = current_challenge(conn)
     edges = conn.execute(
         "SELECT src, dst, kind FROM edges WHERE challenge=? AND (src=? OR dst=?) ORDER BY id",
         (ch, canonical, canonical),
@@ -1523,9 +1549,24 @@ def cmd_chain(args: argparse.Namespace) -> int:
     return 0
 
 
+_UNSAFE_CHARS = '\\/:*?"<>|' + "".join(chr(c) for c in range(32))
+_UNSAFE_TABLE = {ord(c): "_" for c in _UNSAFE_CHARS}
+
+
+def _safe_name(ch: str) -> str:
+    """题名 → 安全文件名：去路径分隔符与 Windows 保留字符、折叠 `..`、去尾点空格、限 64 字。
+
+    未净化时 `use web/sub` 会让 lessons 崩溃（FileNotFoundError），`use ../../../x` 会把
+    文件写到黑板目录之外。编排器侧用同一规则拼文件名（lessonsFile），两边必须保持一致。
+    """
+    s = str(ch or "").translate(_UNSAFE_TABLE).strip().rstrip(". ")
+    s = s.replace("..", "_")
+    return s[:64] or "default"
+
+
 def _lessons_path(conn, ch: str) -> str:
     db = conn.execute("PRAGMA database_list").fetchone()[2]
-    return os.path.join(os.path.dirname(db), f"lessons-{ch}.md")
+    return os.path.join(os.path.dirname(db), f"lessons-{_safe_name(ch)}.md")
 
 
 def _lessons_markdown(conn, ch: str) -> str:
@@ -1559,8 +1600,12 @@ def cmd_lessons(args: argparse.Namespace) -> int:
     print(md.rstrip())
     if not getattr(args, "print_only", False):
         path = _lessons_path(conn, ch)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(md)
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(md)
+        except OSError as exc:
+            print(f"写 lessons 失败（{path}）：{exc}", file=sys.stderr)
+            return 2
         print(f"\n（已写 {path}；下次派单自动注入）")
     return 0
 
@@ -1700,12 +1745,12 @@ def cmd_report(args: argparse.Namespace) -> int:
     ch = str(target).strip() if target else current
     cond, params = ("", []) if all_flag else (" AND challenge = ?", [ch])
 
-    # 尸检喂立法：report 顺手写 lessons-<题>.md，下次派单自动注入（失败不阻断报告）。
+    # 尸检喂立法：report 顺手写 lessons-<题>.md，下次派单自动注入（失败不阻断报告，但要说一声）。
     try:
         with open(_lessons_path(conn, ch), "w", encoding="utf-8") as f:
             f.write(_lessons_markdown(conn, ch))
-    except OSError:
-        pass
+    except OSError as exc:
+        print(f"（提示：自动写 lessons 失败：{exc}；不影响报告）", file=sys.stderr)
 
     facts = conn.execute(
         f"SELECT * FROM facts WHERE level='fact' AND superseded_by IS NULL{cond} ORDER BY id", params

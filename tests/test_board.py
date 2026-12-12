@@ -1151,8 +1151,10 @@ class TestLineageEdges(BoardCase):
         self.board("use", "other")
         self.board("fact", "别题", "y")
         self.board("chain", "g1", expect=1)  # g1 只存在于 t-edge
-        out = self.board("read", "f1").stdout
+        # read 按题隔离：别题的 f1 读不到（exit 1），也不会带出别题血缘
+        out = self.board("read", "f1", expect=1).stdout
         self.assertNotIn("lineage:", out)
+        self.assertNotIn("入口", out)
 
 
 class TestLessons(BoardCase):
@@ -1186,6 +1188,65 @@ class TestLessons(BoardCase):
         out = self.board("lessons", "--print-only").stdout
         self.assertNotIn("已写", out)
         self.assertFalse((self.db.parent / "lessons-t-les.md").exists())
+
+
+class TestReadIsolation(BoardCase):
+    """read 必须按题隔离：别题记录既不打印也不给 0 退出码。"""
+
+    def test_other_challenge_record_not_leaked(self) -> None:
+        self.board("use", "chalA")
+        self.board("fact", "A的事实", "A 的内容")
+        self.board("flag", "flag{a}", "--source", "t")
+        self.board("use", "chalB")
+        for rid in ("f1", "g1"):
+            out = self.board("read", rid, expect=1).stdout
+            self.assertIn("没有", out)
+            self.assertNotIn("A 的内容", out)
+            self.assertNotIn("flag{a}", out)
+
+    def test_current_challenge_read_still_works(self) -> None:
+        self.board("use", "chalA")
+        self.board("fact", "A的事实", "A 的内容")
+        out = self.board("read", "f1").stdout
+        self.assertIn("A 的内容", out)
+
+
+class TestLessonsSafeName(BoardCase):
+    """题名进文件名前必须净化：不能崩、不能写到黑板目录之外。"""
+
+    def test_slash_in_challenge_does_not_crash(self) -> None:
+        self.board("use", "web/sub")
+        out = self.board("lessons").stdout
+        self.assertIn("已写", out)
+        files = list(self.db.parent.glob("lessons-*.md"))
+        self.assertEqual([f.name for f in files], ["lessons-web_sub.md"])
+
+    def test_traversal_stays_inside_board_dir(self) -> None:
+        self.board("use", "../../../escX")
+        self.board("lessons")
+        self.assertFalse((self.root / "escX.md").exists())
+        self.assertTrue(list(self.db.parent.glob("lessons-*.md")))
+
+
+class TestFlagEvidenceBackfill(BoardCase):
+    """同题同值再带 --artifact 应补绑证据（先无证据登记、后补证据的路径）。"""
+
+    def test_backfill_artifacts(self) -> None:
+        import json
+
+        aid = self.make_artifact("aback0001-000000")
+        self.board("use", "t-backfill")
+        self.board("flag", "flag{real}", "--source", "s1")
+        out = self.board("flag", "flag{real}", "--artifact", aid).stdout
+        self.assertIn("已补证据", out)
+        rows = self.query("SELECT artifacts FROM flags WHERE value = ?", ("flag{real}",))
+        self.assertEqual(json.loads(rows[0][0]), [aid])
+
+    def test_same_value_without_artifact_still_noop(self) -> None:
+        self.board("use", "t-noop")
+        self.board("flag", "flag{x}", "--source", "s")
+        out = self.board("flag", "flag{x}").stdout
+        self.assertIn("未重复记录", out)
 
 
 if __name__ == "__main__":

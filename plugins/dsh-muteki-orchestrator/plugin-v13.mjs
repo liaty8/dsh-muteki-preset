@@ -1032,10 +1032,28 @@ export function apply(ctx, config) {
     return `[预算] 本题已用 $${s.costTotal.toFixed(2)}/$${s.limits.costPerChallenge}（整题剩 $${leftCh.toFixed(2)}）；本小时 $${s.costHour.toFixed(2)}/$${s.limits.costPerHour}（剩 $${leftHr.toFixed(2)}）；派单令牌 ${s.bucket.tokens.toFixed(1)}/${s.bucket.capacity}${time}。请在预算内收敛：优先能复用、能交旗的增量，别重复已 deadend 的方向。`;
   };
 
+  /**
+   * lessons 文件名净化：必须与 board.py 的 `_safe_name` 逐字一致——
+   * 去路径分隔符与 Windows 保留字符、去尾点空格、折叠 `..`、限 64 字（按码点）。
+   * 未净化时 challenge 里的 `../` 能读到黑板目录之外的 .md 并注入 worker prompt。
+   */
+  const lessonsFile = (challenge) => {
+    const s = Array.from(
+      String(challenge || "")
+        .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_")
+        .trim()
+        .replace(/[. ]+$/, "")
+        .replace(/\.\./g, "_"),
+    )
+      .slice(0, 64)
+      .join("");
+    return `lessons-${s || "default"}.md`;
+  };
+
   /** 尸检注入（借鉴 sapper）：上次 report/lessons 留下的教训，下次派单自动带上，别重复死路。 */
   const lessonsBlock = (cwd, challenge) => {
     try {
-      const p = join(cwd, ".muteki-board", `lessons-${challenge}.md`);
+      const p = join(cwd, ".muteki-board", lessonsFile(challenge));
       if (!existsSync(p)) return "";
       const text = readFileSync(p, "utf8").trim();
       if (!text) return "";
@@ -1880,7 +1898,7 @@ ${budgetLine(challenge, remainingMs)}
         solved: stoppedReason === "flag",
         // 首解即报：提示主会话别等 review，立刻报 flag / 提交（比赛抢速度）
         ...(cfg().flagAlert && stoppedReason === "flag"
-          ? { advice: "首解即报：已解出 flag，立即向用户报出 flag 值并提交（有平台配置用 muteki_submit），跳过 review。" }
+          ? { advice: "首解即报：已解出 flag，立即向用户报出 flag 值并提交（有平台提交能力则提交），跳过 review。" }
           : {}),
         stoppedReason,
         quota: quotaSummary(exitQuota),
