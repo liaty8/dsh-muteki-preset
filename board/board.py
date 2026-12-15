@@ -44,7 +44,8 @@ flags 是折叠出来的视图；只有真实工具输出支持的结论才应�
     python board.py report [--json] [--challenge web-8080] [--all]
     python board.py writeup add "<小标题>" "<人话说明>" --image <截图路径> [--url <URL>]
     python board.py writeup list / show w1 / del w1
-    python board.py writeup build [--title T] [--intro "..."] [--out path]   # 拼成 writeup-<题>.md（带图）
+    python board.py writeup build [--title T] [--intro "..."] [--out path] [--format docx|md]
+        # 默认生成 Word 文档 writeup-<题>.docx（图片内嵌、图注居中）；--format md 才出 Markdown
 
 数据库默认在工作目录的 .muteki-board/board.db，可用 MUTEKI_BOARD_DB 覆盖；
 当前题可用 MUTEKI_CHALLENGE 覆盖（优先于 meta 里的值）。
@@ -61,10 +62,13 @@ import re
 import shutil
 import sqlite3
 import stat
+import struct
 import sys
 import time
-from datetime import datetime, timedelta
+import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from xml.sax.saxutils import escape as _sax_escape
 
 __version__ = "1.15.0"
 
@@ -1627,7 +1631,7 @@ def cmd_lessons(args: argparse.Namespace) -> int:
     return 0
 
 
-# ── Writeup 时间线（做题时边做边录：关键步骤 + 截图 → 带图 writeup-<题>.md）─────────
+# ── Writeup 时间线（做题时边做边录：关键步骤 + 截图 → 带图 Word writeup-<题>.docx / md）───
 
 def _board_dir(conn) -> str:
     db = conn.execute("PRAGMA database_list").fetchone()[2]
@@ -1644,6 +1648,10 @@ def _writeup_dir(conn, ch: str) -> str:
 
 def _writeup_md_path(conn, ch: str) -> str:
     return os.path.join(_board_dir(conn), f"{_writeup_dirname(ch)}.md")
+
+
+def _writeup_docx_path(conn, ch: str) -> str:
+    return os.path.join(_board_dir(conn), f"{_writeup_dirname(ch)}.docx")
 
 
 _IMG_MAGIC = (
@@ -1696,12 +1704,396 @@ def _unlink_force(path: Path) -> None:
     path.unlink()
 
 
+# ── 极简 DOCX 生成（纯标准库写 OOXML zip：写题成品 Word，不依赖 python-docx）────────
+
+_DOCX_XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+_DOCX_NS = (
+    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+    'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+    'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"'
+)
+_DOCX_CONTENT_TYPES = _DOCX_XML_HEAD + (
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    '<Default Extension="xml" ContentType="application/xml"/>'
+    '<Default Extension="png" ContentType="image/png"/>'
+    '<Default Extension="jpg" ContentType="image/jpeg"/>'
+    '<Default Extension="jpeg" ContentType="image/jpeg"/>'
+    '<Default Extension="gif" ContentType="image/gif"/>'
+    '<Default Extension="webp" ContentType="image/webp"/>'
+    '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+    '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+    '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>'
+    '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
+    '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'
+    '</Types>'
+)
+_DOCX_ROOT_RELS = _DOCX_XML_HEAD + (
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
+    '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>'
+    '</Relationships>'
+)
+_DOCX_APP = _DOCX_XML_HEAD + (
+    '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">'
+    '<Application>Muteki Writeup</Application></Properties>'
+)
+_DOCX_SETTINGS = _DOCX_XML_HEAD + (
+    '<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+    '<w:zoom w:percent="100"/><w:defaultTabStop w:val="420"/>'
+    '<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>'
+    '</w:settings>'
+)
+_DOCX_STYLES = _DOCX_XML_HEAD + (
+    '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+    '<w:docDefaults><w:rPrDefault><w:rPr>'
+    '<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Microsoft YaHei" w:cs="Times New Roman"/>'
+    '<w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:rPrDefault>'
+    '<w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>'
+    '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/>'
+    '<w:next w:val="Normal"/><w:qFormat/>'
+    '<w:pPr><w:spacing w:before="240" w:after="240"/><w:jc w:val="center"/></w:pPr>'
+    '<w:rPr><w:b/><w:sz w:val="44"/><w:szCs w:val="44"/></w:rPr></w:style>'
+    '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>'
+    '<w:next w:val="Normal"/><w:qFormat/>'
+    '<w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="360" w:after="160"/><w:outlineLvl w:val="0"/></w:pPr>'
+    '<w:rPr><w:b/><w:color w:val="2F5496"/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>'
+    '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Caption"><w:name w:val="Writeup Caption"/>'
+    '<w:basedOn w:val="Normal"/>'
+    '<w:pPr><w:spacing w:before="40" w:after="200"/><w:jc w:val="center"/></w:pPr>'
+    '<w:rPr><w:color w:val="7F7F7F"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr></w:style>'
+    '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Code"><w:name w:val="Writeup Code"/>'
+    '<w:basedOn w:val="Normal"/>'
+    '<w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F2F4F7"/>'
+    '<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:ind w:left="240"/></w:pPr>'
+    '<w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:eastAsia="Microsoft YaHei"/>'
+    '<w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr></w:style>'
+    '</w:styles>'
+)
+
+
+def _esc(value) -> str:
+    """XML 文本转义 + 去掉 XML 1.0 非法控制字符。"""
+    cleaned = "".join(
+        ch
+        for ch in str(value)
+        if ch in "\t\n\r"
+        or 0x20 <= ord(ch) <= 0xD7FF
+        or 0xE000 <= ord(ch) <= 0xFFFD
+        or 0x10000 <= ord(ch) <= 0x10FFFF
+    )
+    return _sax_escape(cleaned, {'"': "&quot;"})
+
+
+def _image_dims(data: bytes, ext: str) -> tuple[int, int] | None:
+    """从图片文件头读像素宽高（PNG/GIF/JPEG/WebP），读不出返回 None。"""
+    try:
+        if ext == "png" and len(data) >= 24 and data[12:16] == b"IHDR":
+            w, h = struct.unpack(">II", data[16:24])
+            return (w, h) if w and h else None
+        if ext == "gif" and len(data) >= 10:
+            w, h = struct.unpack("<HH", data[6:10])
+            return (w, h) if w and h else None
+        if ext == "jpg" and len(data) >= 4:
+            i, n = 2, len(data)
+            while i + 4 <= n:
+                if data[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = data[i + 1]
+                if marker == 0xFF:
+                    i += 1
+                    continue
+                if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+                    i += 2
+                    continue
+                seglen = struct.unpack(">H", data[i + 2 : i + 4])[0]
+                if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC) and i + 9 <= n:
+                    h, w = struct.unpack(">HH", data[i + 5 : i + 9])
+                    return (w, h) if w and h else None
+                i += 2 + max(seglen, 2)
+            return None
+        if ext == "webp" and len(data) >= 30:
+            fourcc = data[12:16]
+            if fourcc == b"VP8X":
+                return (1 + int.from_bytes(data[24:27], "little"), 1 + int.from_bytes(data[27:30], "little"))
+            if fourcc == b"VP8 " and data[23:26] == b"\x9d\x01\x2a":
+                w = struct.unpack("<H", data[26:28])[0] & 0x3FFF
+                h = struct.unpack("<H", data[28:30])[0] & 0x3FFF
+                return (w, h) if w and h else None
+            if fourcc == b"VP8L" and data[20] == 0x2F:
+                bits = int.from_bytes(data[21:25], "little")
+                return ((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+    except Exception:
+        return None
+    return None
+
+
+def _docx_rpr(*, bold: bool = False, code: bool = False, size: int | None = None, color: str | None = None) -> str:
+    bits = []
+    if code:
+        bits.append('<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:eastAsia="Microsoft YaHei"/>')
+    if bold:
+        bits.append("<w:b/>")
+    if color:
+        bits.append(f'<w:color w:val="{color}"/>')
+    if size:
+        bits.append(f'<w:sz w:val="{size}"/><w:szCs w:val="{size}"/>')
+    return f"<w:rPr>{''.join(bits)}</w:rPr>" if bits else ""
+
+
+def _docx_run(text: str, **fmt) -> str:
+    return f'<w:r>{_docx_rpr(**fmt)}<w:t xml:space="preserve">{_esc(text)}</w:t></w:r>'
+
+
+def _docx_p(inner: str, style: str | None = None, ppr_extra: str = "") -> str:
+    ppr_inner = (f'<w:pStyle w:val="{style}"/>' if style else "") + ppr_extra
+    ppr = f"<w:pPr>{ppr_inner}</w:pPr>" if ppr_inner else ""
+    return f"<w:p>{ppr}{inner}</w:p>"
+
+
+_INLINE_TOKEN = re.compile(r"(\*\*[^*\n]+\*\*|`[^`\n]+`)")
+
+
+def _docx_inline(text: str) -> str:
+    """正文行内格式：`行内代码` → Consolas；**加粗** → 加粗；其余原样。"""
+    out = []
+    for token in _INLINE_TOKEN.split(str(text)):
+        if not token:
+            continue
+        if token.startswith("**") and token.endswith("**") and len(token) > 4:
+            out.append(_docx_run(token[2:-2], bold=True))
+        elif token.startswith("`") and token.endswith("`") and len(token) > 2:
+            out.append(_docx_run(token[1:-1], code=True, size=24))
+        else:
+            out.append(_docx_run(token))
+    return "".join(out)
+
+
+def _writeup_body_blocks(body: str) -> list[tuple[str, object]]:
+    """正文 → [('p', 行文本) | ('code', [代码行...])]；支持 ``` 围栏代码块，空行忽略。"""
+    blocks: list[tuple[str, object]] = []
+    in_code = False
+    code: list[str] = []
+    for raw in str(body or "").splitlines():
+        line = raw.rstrip()
+        if line.strip().startswith("```"):
+            if in_code:
+                blocks.append(("code", code))
+                code = []
+                in_code = False
+            else:
+                in_code = True
+            continue
+        if in_code:
+            code.append(line)
+        elif line.strip():
+            blocks.append(("p", line.strip()))
+    if in_code and code:
+        blocks.append(("code", code))
+    return blocks
+
+
+def _writeup_row_images(row) -> list[str]:
+    try:
+        imgs = json.loads(row["images"] or "[]")
+    except Exception:
+        imgs = []
+    return [str(x) for x in imgs] if isinstance(imgs, list) else []
+
+
+def _writeup_build_docx(out_path: Path, rows, flags, title: str, intro: str, board_root: Path) -> dict:
+    """把 writeup 步骤拼成 Word 文档（.docx，纯标准库写 OOXML zip，图片内嵌）。
+
+    版式（像人交的 Word writeup）：A4；Title 大标题居中；导语段落；每步 Heading1
+    `N. 标题`（Word 导航窗格可见）+ 可选 URL 行（正文已写则不重复）+ 正文段落（`行内代码`、
+    **加粗**、``` 围栏代码块）+ 截图按页宽内嵌居中 + 图下小字图注「图 N 标题」；
+    文末 `Flag` 小节等宽字体。返回 {"steps", "images", "missing"}。
+    """
+    max_cx = int(15.0 * 360000)  # 15cm（A4 可用宽 15.9cm 留边）
+    max_cy = int(19.0 * 360000)  # 19cm，防超长截图撑破一页
+
+    def fit(w: int, h: int) -> tuple[int, int]:
+        if not w or not h:
+            w, h = 16, 9
+        cx = min(w * 9525, max_cx)  # 96dpi 自然尺寸（1px = 9525 EMU），超宽按页宽缩
+        cy = int(round(cx * h / w))
+        if cy > max_cy:
+            cy = max_cy
+            cx = int(round(cy * w / h))
+        return max(cx, 1), max(cy, 1)
+
+    # 样式表 + 直接格式双写：Word 认样式（导航窗格/大纲），只读样式名的轻量渲染器也看得出层级。
+    def heading(text: str) -> str:
+        return _docx_p(
+            _docx_run(text, bold=True, size=32, color="2F5496"),
+            style="Heading1",
+            ppr_extra='<w:keepNext/><w:spacing w:before="360" w:after="160"/>',
+        )
+
+    def code_line(text: str) -> str:
+        return _docx_p(
+            _docx_run(text, code=True, size=21),
+            style="Code",
+            ppr_extra='<w:shd w:val="clear" w:color="auto" w:fill="F2F4F7"/>'
+            '<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:ind w:left="240"/>',
+        )
+
+    def caption(text: str) -> str:
+        return _docx_p(
+            _docx_run(text, size=21, color="7F7F7F"),
+            style="Caption",
+            ppr_extra='<w:spacing w:before="40" w:after="200"/><w:jc w:val="center"/>',
+        )
+
+    parts: list[str] = [
+        _docx_p(
+            _docx_run(title, bold=True, size=44),
+            style="Title",
+            ppr_extra='<w:spacing w:before="240" w:after="240"/><w:jc w:val="center"/>',
+        )
+    ]
+    for line in str(intro or "").splitlines():
+        if line.strip():
+            parts.append(_docx_p(_docx_inline(line.strip())))
+
+    media: list[tuple[str, bytes]] = []
+    img_rels: list[tuple[str, str]] = []
+    missing: list[str] = []
+    img_no = 0
+    for idx, r in enumerate(rows, 1):
+        step_title = str(r["title"] or "").strip()
+        parts.append(heading(f"{idx}. {step_title}"))
+        body = str(r["body"] or "").strip()
+        url = str(r["url"] or "").strip()
+        # 正文里已经写了这个 URL 就不再单独出一行，免得像机器拼的重复
+        if url and url not in body:
+            parts.append(_docx_p(f'<w:r>{_docx_rpr(code=True, size=21, color="595959")}'
+                                 f'<w:t xml:space="preserve">{_esc(url)}</w:t></w:r>'))
+        for kind, payload in _writeup_body_blocks(body):
+            if kind == "code":
+                for line in payload:
+                    parts.append(code_line(line if line.strip() else " "))
+            else:
+                parts.append(_docx_p(_docx_inline(str(payload))))
+        rels = _writeup_row_images(r)
+        for j, rel in enumerate(rels):
+            img_abs = (board_root / rel).resolve()
+            if not img_abs.is_file():
+                missing.append(rel)
+                continue
+            ext = _sniff_image(img_abs)
+            if not ext:
+                missing.append(rel)
+                continue
+            try:
+                data = img_abs.read_bytes()
+            except OSError:
+                missing.append(rel)
+                continue
+            if ext == "webp":
+                # 旧版 Word 不认 WebP：有 Pillow 就转成 PNG 再嵌，没有就原样嵌
+                try:
+                    import io
+                    from PIL import Image as _PILImage
+
+                    buf = io.BytesIO()
+                    _PILImage.open(io.BytesIO(data)).save(buf, format="PNG")
+                    data = buf.getvalue()
+                    ext = "png"
+                except Exception:
+                    pass
+            dims = _image_dims(data, ext)
+            cx, cy = fit(*(dims or (16, 9)))
+            img_no += 1
+            media_name = f"image{img_no}.{ext}"
+            rid = f"rId{len(img_rels) + 3}"
+            media.append((media_name, data))
+            img_rels.append((rid, media_name))
+            alt = step_title if len(rels) == 1 else f"{step_title}（{j + 1}/{len(rels)}）"
+            parts.append(
+                '<w:p><w:pPr><w:spacing w:before="120" w:after="40"/><w:jc w:val="center"/></w:pPr>'
+                '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
+                f'<wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>'
+                f'<wp:docPr id="{img_no}" name="图片 {img_no}" descr="{_esc(alt)}"/>'
+                '<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>'
+                '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+                '<pic:pic><pic:nvPicPr>'
+                f'<pic:cNvPr id="{img_no}" name="{media_name}"/><pic:cNvPicPr/>'
+                '</pic:nvPicPr><pic:blipFill>'
+                f'<a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch>'
+                '</pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/>'
+                f'<a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>'
+                '</pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>'
+            )
+            parts.append(caption(f"图 {img_no}  {alt}"))
+
+    if flags:
+        parts.append(heading("Flag"))
+        for f in flags:
+            parts.append(code_line(str(f["value"])))
+
+    parts.append(
+        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+        '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" '
+        'w:header="851" w:footer="992" w:gutter="0"/></w:sectPr>'
+    )
+    document = _DOCX_XML_HEAD + f"<w:document {_DOCX_NS}><w:body>" + "".join(parts) + "</w:body></w:document>"
+
+    rel_items = [
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>',
+    ]
+    for rid, name in img_rels:
+        rel_items.append(
+            f'<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/{name}"/>'
+        )
+    rels_xml = (
+        _DOCX_XML_HEAD
+        + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + "".join(rel_items)
+        + "</Relationships>"
+    )
+
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    core_xml = (
+        _DOCX_XML_HEAD
+        + '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" '
+        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+        + f"<dc:title>{_esc(title)}</dc:title><dc:creator>muteki</dc:creator>"
+        + f'<dcterms:created xsi:type="dcterms:W3CDTF">{stamp}</dcterms:created>'
+        + f'<dcterms:modified xsi:type="dcterms:W3CDTF">{stamp}</dcterms:modified>'
+        + "</cp:coreProperties>"
+    )
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", _DOCX_CONTENT_TYPES)
+        zf.writestr("_rels/.rels", _DOCX_ROOT_RELS)
+        zf.writestr("docProps/core.xml", core_xml)
+        zf.writestr("docProps/app.xml", _DOCX_APP)
+        zf.writestr("word/document.xml", document)
+        zf.writestr("word/styles.xml", _DOCX_STYLES)
+        zf.writestr("word/settings.xml", _DOCX_SETTINGS)
+        zf.writestr("word/_rels/document.xml.rels", rels_xml)
+        for name, data in media:
+            zf.writestr(f"word/media/{name}", data)
+    return {"steps": len(rows), "images": img_no, "missing": missing}
+
+
 def cmd_writeup(args: argparse.Namespace) -> int:
-    """写题时间线：worker 边做边记关键步骤+截图；build 按顺序拼成带图的 writeup-<题>.md。
+    """写题时间线：worker 边做边记关键步骤+截图；build 默认拼成带内嵌图的 Word 题解
+    writeup-<题>.docx（人写 writeup 的成品形态），--format md 才出 Markdown。
 
     截图必须是真实存在的图片文件（按文件头识别 PNG/JPEG/WebP/GIF），复制进
-    .muteki-board/writeup-<题>/img/ 并改名 w<id>-<slug>.<ext>；build 时图片链接相对
-    输出 md 所在目录，Flag 段自动带出本题非 rejected 的 flag。
+    .muteki-board/writeup-<题>/img/ 并改名 w<id>-<slug>.<ext>；build 时 Word 版把图
+    内嵌进 docx（居中、图下小字图注），Markdown 版用相对链接；Flag 段自动带出本题
+    非 rejected 的 flag。
     """
     action = getattr(args, "writeup_action", None) or "list"
     conn = connect()
@@ -1783,7 +2175,7 @@ def cmd_writeup(args: argparse.Namespace) -> int:
         print(f"w{sid} 已记录：{title}（图 {len(rels)} 张）")
         for rel in rels:
             print(f"  图: {rel}")
-        print(f"  收尾拼题解：board.py writeup build → {_writeup_md_path(conn, ch)}")
+        print(f"  收尾拼题解：board.py writeup build → {_writeup_docx_path(conn, ch)}")
         return 0
 
     if action == "list":
@@ -1865,19 +2257,45 @@ def cmd_writeup(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
+        out_arg = str(getattr(args, "out", "") or "").strip()
+        fmt = str(getattr(args, "format", "") or "").strip().lower()
+        if fmt not in ("docx", "md"):
+            fmt = "md" if out_arg.lower().endswith(".md") else "docx"
+        title = str(getattr(args, "title", "") or "").strip() or f"{ch} Writeup"
+        intro = str(getattr(args, "intro", "") or "").strip()
+        flags = conn.execute(
+            "SELECT value FROM flags WHERE challenge=? AND status != 'rejected' ORDER BY id", (ch,)
+        ).fetchall()
+        board_root = Path(_board_dir(conn)).resolve()
+        if fmt == "docx":
+            out = (
+                Path(out_arg).expanduser().resolve()
+                if out_arg
+                else Path(_writeup_docx_path(conn, ch)).resolve()
+            )
+            try:
+                stats = _writeup_build_docx(out, rows, flags, title, intro, board_root)
+            except OSError as exc:
+                print(f"写 writeup 失败（{out}）：{exc}", file=sys.stderr)
+                return 2
+            print(f"已写 {out}（{stats['steps']} 步，{stats['images']} 张图，Word 内嵌图片）")
+            if stats["missing"]:
+                print(
+                    f"（提示：{len(stats['missing'])} 张截图文件不存在或不是图片：{', '.join(stats['missing'][:3])}）",
+                    file=sys.stderr,
+                )
+            return 0
+
         out = (
-            Path(args.out).expanduser().resolve()
-            if getattr(args, "out", "")
+            Path(out_arg).expanduser().resolve()
+            if out_arg
             else Path(_writeup_md_path(conn, ch)).resolve()
         )
-        title = str(getattr(args, "title", "") or "").strip() or f"{ch} Writeup"
         lines = [f"# {title}", ""]
-        intro = str(getattr(args, "intro", "") or "").strip()
         if intro:
             lines += [intro, ""]
         total_img = 0
         missing: list[str] = []
-        board_root = Path(_board_dir(conn)).resolve()
         for idx, r in enumerate(rows, 1):
             lines += [f"## {idx}. {r['title']}", ""]
             body = str(r["body"] or "").strip()
@@ -1886,12 +2304,7 @@ def cmd_writeup(args: argparse.Namespace) -> int:
                 lines += [f"`{str(r['url']).strip()}`", ""]
             if body:
                 lines += [body, ""]
-            try:
-                imgs = json.loads(r["images"] or "[]")
-            except Exception:
-                imgs = []
-            if not isinstance(imgs, list):
-                imgs = []
+            imgs = _writeup_row_images(r)
             alt_title = str(r["title"]).replace("[", "(").replace("]", ")")
             for j, rel in enumerate(imgs):
                 img_abs = (board_root / str(rel)).resolve()
@@ -1906,9 +2319,6 @@ def cmd_writeup(args: argparse.Namespace) -> int:
                 total_img += 1
             if imgs:
                 lines.append("")
-        flags = conn.execute(
-            "SELECT value FROM flags WHERE challenge=? AND status != 'rejected' ORDER BY id", (ch,)
-        ).fetchall()
         if flags:
             lines += ["## Flag", "", "```", *[str(f["value"]) for f in flags], "```", ""]
         md = "\n".join(lines).rstrip() + "\n"
@@ -2466,10 +2876,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true", help="跨全部题")
     p.set_defaults(func=cmd_report)
 
-    p = sub.add_parser("writeup", help="写题时间线：关键步骤+截图 → 带图 writeup-<题>.md（add/list/show/del/build）")
+    p = sub.add_parser("writeup", help="写题时间线：关键步骤+截图 → 带图 Word 题解 writeup-<题>.docx（add/list/show/del/build）")
     wsub = p.add_subparsers(dest="writeup_action")
     q = wsub.add_parser("add", help="记录一个步骤（截图复制进 writeup-<题>/img/；图片必须真实存在）")
-    q.add_argument("title", help="小标题（渲染成 ## N. 标题）")
+    q.add_argument("title", help="小标题（渲染成 ## N. 标题 或 Word 标题）")
     q.add_argument("body", nargs="?", default="", help="人话说明：用了什么方法、URL/输入填了什么、看到什么")
     q.add_argument("--image", action="append", default=[], help="截图文件路径（可重复；PNG/JPEG/WebP/GIF，CUA 附件无扩展名也能识别）")
     q.add_argument("--url", default="", help="这一步涉及的页面 URL")
@@ -2484,10 +2894,11 @@ def build_parser() -> argparse.ArgumentParser:
     q = wsub.add_parser("del", help="删除一条写错的步骤（连同它的截图）")
     q.add_argument("id")
     q.set_defaults(func=cmd_writeup)
-    q = wsub.add_parser("build", help="按顺序拼成带图的 writeup-<题>.md（默认写在黑板目录）")
+    q = wsub.add_parser("build", help="按顺序拼成带图的 Word 题解 writeup-<题>.docx（--format md 可出 Markdown）")
     q.add_argument("--title", default="", help="一级标题，默认「<题> Writeup」")
     q.add_argument("--intro", default="", help="开头导语（一段话）")
-    q.add_argument("--out", default="", help="输出路径，默认 .muteki-board/writeup-<题>.md")
+    q.add_argument("--format", choices=["docx", "md"], default=None, help="输出格式：docx（默认，Word 内嵌图片）/ md（Markdown）")
+    q.add_argument("--out", default="", help="输出路径，默认 .muteki-board/writeup-<题>.docx（md 则 .md；--out 以 .md 结尾时自动按 md）")
     q.add_argument("--challenge", default=None, help="指定题名，省略则用当前题")
     q.set_defaults(func=cmd_writeup)
     return parser

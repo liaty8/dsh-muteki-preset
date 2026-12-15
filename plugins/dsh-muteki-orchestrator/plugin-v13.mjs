@@ -159,7 +159,7 @@ export const Config = z.object({
   writeup: z
     .boolean()
     .default(false)
-    .comment("Writeup 录制：开启后 worker 提示词追加『关键步骤截图 + 人话说明』要求（截图优先 DSH 电脑操控 cua_run_code，退回 ego 浏览器 / chrome-use），用 board.py writeup add 记入时间线；收尾 board.py writeup build 拼成带图 writeup-<题>.md。bulk 批量模式共用题名，不追加"),
+    .comment("Writeup 录制：开启后 worker 提示词追加『关键步骤截图 + 人话说明』要求（截图优先 DSH 电脑操控 cua_run_code，退回 ego 浏览器 / chrome-use），用 board.py writeup add 记入时间线；收尾 board.py writeup build 拼成带图 Word 题解 writeup-<题>.docx（截图内嵌、正文四号；--format md 出 Markdown）。bulk 批量模式共用题名，不追加"),
   claudeBin: z.string().default("claude"),
   claudeConfigDir: z.string().default(""),
   enabled: z.boolean().default(true),
@@ -1074,7 +1074,7 @@ export function apply(ctx, config) {
     if (!writeupOn()) return "";
     const boardDir = join(cwd, ".muteki-board");
     return fillCmd(`\n\n## Writeup 录制（工作台已开启，边做边留素材）
-这道题在录 writeup：关键节点要留下真实截图 + 人话说明；收尾主控会按顺序拼成 writeup-<题>.md。
+这道题在录 writeup：关键节点要留下真实截图 + 人话说明；收尾主控会按顺序拼成 Word 题解 writeup-<题>.docx（截图内嵌、图注居中）。
 - 什么时候记：到达关键页面（首页/登录框/上传点/回显或报错/拿到 flag 的那一页）。失败尝试不用逐条记。
 - 截图（前一种不可用才换下一种）：
   1) DSH 电脑操控（首选，工具 cua_run_code，程序里全局 cua）：
@@ -1086,12 +1086,12 @@ export function apply(ctx, config) {
   2) ego 浏览器：ego_navigate / ego_click / ego_fill 操作页面；ego_screenshot({ path: "${boardDir}\\ego-1.png", inline: false }) 存图（换文件名防撞），再把该文件交给 --image。
   3) 再不行用 chrome-use 的 chrome_screenshot 存文件。都截不到就只记文字，别卡住做题。
 - 记一步：\`{{PYTHON}} {{BOARD}} writeup add "<小标题>" "<人话说明：用了什么方法、在 URL/输入框填了什么、到了哪个页面、看到什么>" --image "<截图文件路径>" [--url "<页面URL>"]\`
-- 写法像人写的题解：写你做了什么、输入了什么、回显是什么（真实 URL / 表单值 / payload / 命令），按操作顺序；别写成页面元素清单（别逐一罗列占位符/颜色/布局），别贴整页 HTML/源码，别用"首先其次最后综上所述"套话。`);
+- 写法像人写的题解：写你做了什么、输入了什么、回显是什么（真实 URL / 表单值 / payload / 命令），按操作顺序；正文可用 \`行内代码\`、**加粗** 和 \`\`\` 围栏代码块（build 按 Word 样式渲染）；别写成页面元素清单（别逐一罗列占位符/颜色/布局），别贴整页 HTML/源码，别用"首先其次最后综上所述"套话。`);
   };
   /** 工具返回里的写题模式提示（只在开关打开时出现，让主控知道收尾要拼 writeup）。 */
   const writeupHint = () =>
     writeupOn()
-      ? "\n写题模式已开：worker 会把关键步骤+截图记入 writeup 时间线（board.py writeup list 可看）；收尾用 board.py writeup build 生成带图的 writeup-<题>.md（写法见 muteki-board 技能）。"
+      ? "\n写题模式已开：worker 会把关键步骤+截图记入 writeup 时间线（board.py writeup list 可看）；收尾用 board.py writeup build 生成带图的 Word 题解 writeup-<题>.docx（写法见 muteki-board 技能）。"
       : "";
 
   const workerPrompt = (task, contextText, challenge, remainingMs) => fillCmd(`你是 Muteki 蜂群的一名 Worker，只执行下面这一个有界 Step。

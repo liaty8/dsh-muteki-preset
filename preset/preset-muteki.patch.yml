@@ -22,7 +22,7 @@
                 准备交 flag 或一个阶段结束时，用 muteki_review 起只读 Reviewer 审图：它会质疑没有证据的结论、指出重复、找验证缺口，意见写回黑板（review list 查看）；不要用无证据的 observation 直接交 flag。
                 需要跨引擎异构时，用 muteki_cli 把同类 Step 交给本地 Claude Code CLI（独立 config-worker 配置、DeepSeek 后端）跑一遍，结论同样写回黑板；CLI 成本按小时上限熔断。
                 批量靶场（一次几十上百道独立题）：config mode=bulk 时 muteki_run 走并发池路径——整批共用当前 challenge、一题一条 task、跑到队列抽干；不要因图中已有 flag 就停派，flag 按题归属。
-                写题模式（工作台「Writeup 录制」开关）：开启后每次派单的 worker 提示词自动带上录制要求——关键节点用 DSH 电脑操控（cua_run_code）截窗口图，不可用则退回 ego 浏览器（ego_screenshot）或 chrome-use，再用 board.py writeup add 把截图+人话说明记入时间线（board.py writeup list 可看）；拿到 flag 或收尾时主控跑 board.py writeup build 生成带图的 writeup-<题>.md，按真人题解口吻交给用户（命令与写法见技能 muteki-board 的 Writeup 章节）。
+                写题模式（工作台「Writeup 录制」开关）：开启后每次派单的 worker 提示词自动带上录制要求——关键节点用 DSH 电脑操控（cua_run_code）截窗口图，不可用则退回 ego 浏览器（ego_screenshot）或 chrome-use，再用 board.py writeup add 把截图+人话说明记入时间线（board.py writeup list 可看）；拿到 flag 或收尾时主控跑 board.py writeup build 生成带图 Word 题解 writeup-<题>.docx（截图内嵌、正文四号），按真人题解口吻交给用户（命令与写法见技能 muteki-board 的 Writeup 章节）。
                 7. 授权边界：只对用户拥有或明确获授权的题目与目标动手，不碰范围外的资产。
 
                 黑板是工作区级事实图，所有会话与子代理共享：

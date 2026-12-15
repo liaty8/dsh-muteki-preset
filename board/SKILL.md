@@ -199,7 +199,7 @@ priority：1 低 / 2 中 / 3 高。`task claim` 只在 open 状态成功，抢�
 {{PYTHON}} {{BOARD_PY}} report
 {{PYTHON}} {{BOARD_PY}} report --json
 
-# 写题模式（Writeup 录制）：关键步骤 + 真实截图 → 带图的 writeup-<题>.md（工作台「Writeup 录制」开关）
+# 写题模式（Writeup 录制）：关键步骤 + 真实截图 → 带图的 Word 题解 writeup-<题>.docx（工作台「Writeup 录制」开关）
 {{PYTHON}} {{BOARD_PY}} writeup add "打开登录页" "访问 http://… 看到登录框，用户名/密码两个输入框" --image <截图路径> --url "http://…"
 {{PYTHON}} {{BOARD_PY}} writeup list
 {{PYTHON}} {{BOARD_PY}} writeup show w1
@@ -238,13 +238,15 @@ id 前缀：`f`=fact/observation、`d`=deadend、`g`=flag、`t`=task、`r`=revie
 - 写**动作 → 结果**，不是页面元素清单：说清你试了什么、填了什么、为什么这么试、回显/结论是什么；不要把每个输入框的占位符、按钮颜色、布局逐一罗列（除非它正是漏洞的关键）。
 - 写**真实输入**：URL、表单里填的值、payload、命令、看到的回显；让读者照着能复现。
 - 不要贴整页 HTML / 源码 dump / 抓取的前端文本；需要引用代码或回显时只截关键几行放进代码块。
+- 正文支持简单格式：`行内代码`（Word 里等宽字）、**加粗**、``` 围栏代码块（灰底代码块）——build 会渲染掉反引号，不会原样出现。
 - 不要「作为 AI」「综上所述」「首先/其次/最后」这类套话；用做题人的口吻，比如「先试了 admin/admin，不行；抓包看到 …，改成 … 就进去了」。
 - 每张截图前后要有一句话说明它是什么，别把图直接丢在那里。
 - `--url` 填这一步所在页面地址（可选；正文里已经写了这个 URL 时 build 不重复出单独一行）。
 
-**拼题解**：`writeup build [--title "xx Writeup"] [--intro "一句导语"] [--out 路径]`
-- 默认写 `.muteki-board/writeup-<题>.md`；图片链接相对输出 md 所在目录（换 `--out` 按相对路径重算）；文末自动带出本题非 `rejected` 的 flag（`## Flag` 代码块）。
-- `build` 可反复跑（按 `writeup_steps` 当前内容重建）；要改文案/删步骤改完重跑即可，手改输出 md 会被下次 build 覆盖。
+**拼题解**：`writeup build [--title "xx Writeup"] [--intro "一句导语"] [--out 路径] [--format docx|md]`
+- 默认输出 **Word 文档** `.muteki-board/writeup-<题>.docx`（人写 writeup 的成品形态）：A4 版式，**正文四号（14pt）**，大标题居中，每步 `N. 标题` 走 Word 标题 1（导航窗格可见大纲），可选 URL 行，正文段落（`行内代码` / **加粗** / 围栏代码块），截图按页宽内嵌居中（高图封顶 19cm），图下自动图注「图 N 标题」，文末 `Flag` 小节等宽字体。`--out` 可指到别处（如桌面）；`--out x.md` 自动按 Markdown 出。
+- `--format md` 输出 Markdown 版 `.muteki-board/writeup-<题>.md`（图片用相对链接；正文里已写 URL 不重复出 URL 行）。
+- `build` 可反复跑（按 `writeup_steps` 当前内容重建）；要改文案/删步骤改完重跑即可，手改输出文件会被下次 build 覆盖。
 
 ## 什么时候写
 

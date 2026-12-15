@@ -106,6 +106,16 @@ class TestMustNotFalsePositive(unittest.TestCase):
     def test_long_python_identifiers(self) -> None:
         self.assertEqual(rules_hit("def test_every_record_has_an_event(self):"), set())
 
+    def test_ooxml_namespace_urls(self) -> None:
+        # .docx 生成器里的 OOXML 命名空间 URL：路径段会被 base64 规则误伤，豁免只限 URL 内
+        text = (
+            "'xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"'\n"
+            "'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument'"
+        )
+        self.assertEqual(rules_hit(text), set())
+        # 同一行 URL 之外的真长 base64 仍要被拦
+        self.assertIn("base64-secret", rules_hit("schemas.openxmlformats.org/x " + "aB3dE5fG" * 6))
+
     def test_placeholder_credentials(self) -> None:
         self.assertEqual(rules_hit("apiKeyEnv: DEEPSEEK_API_KEY"), set())
         self.assertEqual(rules_hit("token: {{STORAGE_DIR}}"), set())

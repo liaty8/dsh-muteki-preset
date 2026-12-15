@@ -1288,7 +1288,7 @@ class TestWriteup(BoardCase):
             "writeup", "add", "提交 flag", "拿到 flag 后按题目格式提交。",
             "--url", "http://1.2.3.4:8080/submit",
         )
-        self.board("writeup", "build", "--intro", "某赛 web 题记录")
+        self.board("writeup", "build", "--format", "md", "--intro", "某赛 web 题记录")
         md_path = self.db.parent / "writeup-t-wu.md"
         self.assertTrue(md_path.exists())
         md = md_path.read_text(encoding="utf-8")
@@ -1316,7 +1316,7 @@ class TestWriteup(BoardCase):
         self.board("writeup", "add", "坏图", "文字", "--image", str(bad), expect=2)
         rows = self.query("SELECT title FROM writeup_steps ORDER BY id")
         self.assertEqual([r[0] for r in rows], ["没图"])
-        self.board("writeup", "build")
+        self.board("writeup", "build", "--format", "md")
         md_text = (self.db.parent / "writeup-t-wu-val.md").read_text(encoding="utf-8")
         self.assertNotIn("![", md_text)  # 无图步骤也能 build（纯文字）
 
@@ -1343,7 +1343,7 @@ class TestWriteup(BoardCase):
         self.board("use", "t-wu-b")
         self.assertIn("（空", self.board("writeup", "list").stdout)
         self.board("writeup", "add", "B步", "B 的正文")
-        self.board("writeup", "build")
+        self.board("writeup", "build", "--format", "md")
         md_b = (self.db.parent / "writeup-t-wu-b.md").read_text(encoding="utf-8")
         self.assertIn("B 的正文", md_b)
         self.assertNotIn("A 的正文", md_b)
@@ -1351,7 +1351,7 @@ class TestWriteup(BoardCase):
         # 题名含路径分隔符/上跳：目录与 md 都留在黑板目录里，不逃逸
         self.board("use", "../../../escW")
         self.board("writeup", "add", "逃逸?", "仍应在黑板目录内")
-        self.board("writeup", "build")
+        self.board("writeup", "build", "--format", "md")
         self.assertFalse((self.root / "escW.md").exists())
         inside = list(self.db.parent.glob("writeup-*.md"))
         self.assertTrue(any("escW" in p.name for p in inside))
@@ -1413,6 +1413,136 @@ class TestWriteup(BoardCase):
         out = self.board("writeup", "del", "w1").stdout
         self.assertIn("连同 1 张图", out)
         self.assertFalse(img.exists(), "只读的成图删步骤时也要删得掉")
+
+
+class TestWriteupDocx(BoardCase):
+    """Word 题解：默认 writeup build 产出 .docx（OOXML zip，图片内嵌，正文四号 14pt）。"""
+
+    @staticmethod
+    def _png_bytes(w: int, h: int, tail: bytes = b"") -> bytes:
+        import struct
+
+        return (
+            b"\x89PNG\r\n\x1a\n"
+            + struct.pack(">I", 13)
+            + b"IHDR"
+            + struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+            + b"\x00\x00\x00\x00"
+            + tail
+        )
+
+    def _write(self, rel: str, data: bytes) -> Path:
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        return p
+
+    def test_default_build_writes_word_docx_with_embedded_images(self) -> None:
+        import xml.etree.ElementTree as ET
+        import zipfile
+
+        self.board("use", "t-wu-docx")
+        img1 = self._png_bytes(1200, 800, b"A" * 40)
+        img2 = self._png_bytes(400, 1200, b"B" * 40)
+        self._write("s1.png", img1)
+        self._write("s2.png", img2)
+        body1 = (
+            "访问 `http://chall.test/login`，先试 **admin' --** 绕过。\n"
+            "```\nGET /admin HTTP/1.1\nHost: x\n```\n"
+            "回显 200，进了后台。"
+        )
+        self.board(
+            "writeup", "add", "打开登录页", body1,
+            "--image", "s1.png", "--url", "http://chall.test/login",
+        )
+        self.board(
+            "writeup", "add", "提权", "第二步没什么好说的。",
+            "--image", "s2.png", "--url", "http://chall.test/admin",
+        )
+        self.board("flag", "flag{docx}", "--source", "resp")
+
+        out = self.board("writeup", "build", "--title", "t-wu-docx Writeup", "--intro", "赛题记录").stdout
+        self.assertIn("Word 内嵌图片", out)
+        docx_path = self.db.parent / "writeup-t-wu-docx.docx"
+        self.assertTrue(docx_path.exists())
+        self.assertFalse((self.db.parent / "writeup-t-wu-docx.md").exists(), "默认不再出 Markdown")
+
+        with zipfile.ZipFile(docx_path) as z:
+            self.assertIsNone(z.testzip())
+            names = set(z.namelist())
+            for need in (
+                "[Content_Types].xml", "_rels/.rels", "docProps/core.xml", "docProps/app.xml",
+                "word/document.xml", "word/styles.xml", "word/settings.xml",
+                "word/_rels/document.xml.rels", "word/media/image1.png", "word/media/image2.png",
+            ):
+                self.assertIn(need, names)
+            for name in names:
+                if name.endswith((".xml", ".rels")):
+                    ET.fromstring(z.read(name))  # 所有 part 必须是良构 XML
+            document = z.read("word/document.xml").decode("utf-8")
+            styles = z.read("word/styles.xml").decode("utf-8")
+            rels = z.read("word/_rels/document.xml.rels").decode("utf-8")
+            media1 = z.read("word/media/image1.png")
+            media2 = z.read("word/media/image2.png")
+            self.assertEqual(media1, img1)
+            self.assertEqual(media2, img2)
+
+        # 正文四号（14pt = sz 28）
+        self.assertIn('<w:sz w:val="28"/><w:szCs w:val="28"/>', styles)
+        for needle in (
+            "t-wu-docx Writeup", "赛题记录", "1. 打开登录页", "2. 提权",
+            "图 1  打开登录页", "图 2  提权", "Flag", "flag{docx}",
+            "回显 200，进了后台。", "GET /admin HTTP/1.1",
+        ):
+            self.assertIn(needle, document)
+        self.assertNotIn("`", document, "行内/围栏反引号应被渲染掉，不原样出现")
+        self.assertEqual(document.count("<w:drawing>"), 2)
+        self.assertEqual(document.count("<wp:docPr "), 2)
+        # 正文已写 URL 不重复出 URL 行；第二步正文没写 → 出一行
+        self.assertEqual(document.count("http://chall.test/login"), 1)
+        self.assertEqual(document.count("http://chall.test/admin"), 1)
+        # 行内代码 / 代码块走 Consolas
+        self.assertIn("Consolas", document)
+        self.assertIn('r:embed="rId3"', document)
+        self.assertIn('r:embed="rId4"', document)
+        self.assertIn('Target="media/image1.png"', rels)
+        self.assertIn('Target="media/image2.png"', rels)
+        # 按页宽缩放：1200x800 → 15.0cm x 10.0cm；400x1200 → 高封顶 19cm
+        self.assertIn('<wp:extent cx="5400000" cy="3600000"/>', document)
+        self.assertIn('<wp:extent cx="2280000" cy="6840000"/>', document)
+
+    def test_missing_image_warns_but_still_builds(self) -> None:
+        import zipfile
+
+        self.board("use", "t-wu-docx-miss")
+        shot = self._write("s.png", self._png_bytes(64, 64))
+        self.board("writeup", "add", "有图", "正文", "--image", str(shot))
+        img = next((self.db.parent / "writeup-t-wu-docx-miss" / "img").glob("w1-*"))
+        img.unlink()
+        proc = self.board("writeup", "build")
+        self.assertIn("提示", proc.stderr)
+        self.assertIn("0 张图", proc.stdout)
+        docx_path = self.db.parent / "writeup-t-wu-docx-miss.docx"
+        self.assertTrue(docx_path.exists())
+        with zipfile.ZipFile(docx_path) as z:
+            document = z.read("word/document.xml").decode("utf-8")
+            self.assertNotIn("<w:drawing>", document)
+            self.assertNotIn("word/media/", " ".join(z.namelist()))
+
+    def test_out_docx_and_md_suffix_inference(self) -> None:
+        self.board("use", "t-wu-docx-out")
+        shot = self._write("s.png", self._png_bytes(64, 64))
+        self.board("writeup", "add", "步骤", "正文 `x`", "--image", str(shot))
+        out_docx = self.root / "dist" / "final.docx"
+        self.board("writeup", "build", "--out", str(out_docx))
+        self.assertTrue(out_docx.is_file())
+        out_md = self.root / "dist" / "final.md"
+        self.board("writeup", "build", "--out", str(out_md))  # .md 结尾自动按 md
+        md = out_md.read_text(encoding="utf-8")
+        self.assertIn("# t-wu-docx-out Writeup", md)
+        self.assertIn("![步骤](", md)
+        self.board("writeup", "build", "--format", "md")
+        self.assertTrue((self.db.parent / "writeup-t-wu-docx-out.md").is_file())
 
 
 if __name__ == "__main__":

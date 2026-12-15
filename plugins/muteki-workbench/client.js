@@ -591,7 +591,7 @@ window.__ModuleLoader__.load({
                       onClick: function () { set("firstSolveGate", g.id); },
                     }, g.nm));
                 })))),
-          h(Tip, { text: "写题模式（Writeup）：派单时在 worker 提示词里追加录制要求——关键节点用 DSH 电脑操控（cua_run_code）截窗口图，不可用则退回 ego 浏览器（ego_screenshot）或 chrome-use；每步用 board.py writeup add 把真实截图+人话说明记进时间线，收尾 board.py writeup build 拼成带图的 writeup-<题>.md。bulk 批量模式不追加。" },
+          h(Tip, { text: "写题模式（Writeup）：派单时在 worker 提示词里追加录制要求——关键节点用 DSH 电脑操控（cua_run_code）截窗口图，不可用则退回 ego 浏览器（ego_screenshot）或 chrome-use；每步用 board.py writeup add 把真实截图+人话说明记进时间线，收尾 board.py writeup build 拼成带图的 Word 题解 writeup-<题>.docx（截图内嵌、正文四号、图注居中）。bulk 批量模式不追加。" },
             h("div", { className: "mw-row", style: { marginTop: 8 } },
               h("div", null, h("div", { className: "lb" }, "Writeup 录制（边做边截图）"), h("div", { className: "ds" }, "worker 关键节点截图上时间线，收尾拼成像人写的带图题解")),
               h("button", {

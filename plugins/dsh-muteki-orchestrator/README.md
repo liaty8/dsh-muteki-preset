@@ -58,7 +58,7 @@ Copy-Item .\plugin-v13.mjs "$p\muteki-orchestrator.mjs" -Force
 | `maxCostUsdPerChallenge` | 按 mode | **整题累计**成本总闸（美元）；attended 50 / unattended 15 |
 | `hardCancelOnFlag` | `true` | 出现本轮新 flag 后中断同批子代理 |
 | `flagAlert` | `false` | 首解即报（抢速度）：新 flag 落账 `flags.jsonl` 供工作台横幅即时显示；attended 同时把 flag 探测加密到 1s，并在 run 返回 `solved` + `advice`（提示主会话跳过 review 直接报 flag）。可被工作台运行时覆盖 |
-| `writeup` | `false` | 写题模式（可被工作台「Writeup 录制」开关运行时覆盖）：worker / muteki_dispatch 提示词追加录制要求——关键节点优先用 DSH 电脑操控 `cua_run_code` 截窗口图，不可用退回 ego 浏览器 `ego_screenshot` / chrome-use，再用 `board.py writeup add` 记入时间线；run/tick/dispatch 返回附「写题模式已开」提示，主控收尾 `board.py writeup build` 拼带图 `writeup-<题>.md`。bulk 批量模式共用题名，不追加 |
+| `writeup` | `false` | 写题模式（可被工作台「Writeup 录制」开关运行时覆盖）：worker / muteki_dispatch 提示词追加录制要求——关键节点优先用 DSH 电脑操控 `cua_run_code` 截窗口图，不可用退回 ego 浏览器 `ego_screenshot` / chrome-use，再用 `board.py writeup add` 记入时间线；run/tick/dispatch 返回附「写题模式已开」提示，主控收尾 `board.py writeup build` 拼成带图 Word 题解 `writeup-<题>.docx`（截图内嵌、正文四号；`--format md` 出 Markdown）。bulk 批量模式共用题名，不追加 |
 | `claudeBin` | `claude` | Claude Code CLI 路径 |
 | `claudeConfigDir` | 空 | 干净配置目录（建议单独一份，无插件无记忆） |
 | `enabled` | `true` | 总开关 |

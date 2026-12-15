@@ -87,6 +87,11 @@ RULES: list[tuple[str, str, str, str]] = [
 
 COMPILED = [(name, re.compile(pattern), desc, sev) for name, pattern, desc, sev in RULES]
 
+# OOXML（.docx）命名空间 URL：路径段里带 `/` 且超过 40 字符，会被 base64 规则误伤
+# （schemas.openxmlformats.org 下 officeDocument/relationships 等长路径）。只跳过落在这些
+# URL 里的 base64 命中，其余照旧拦。
+_OOXML_NS_URL = re.compile(r"https?://schemas\.openxmlformats\.org/[^\s\"'<>]+")
+
 # 这些形态是占位符 / 环境变量名，不是真实凭据
 PLACEHOLDER = re.compile(r"^(?:\{\{.*\}\}|<.*>|\$\{?\w+\}?|[A-Z][A-Z0-9_]{3,}|None|null|true|false)$")
 
@@ -173,8 +178,11 @@ def looks_like_flag(value: str) -> bool:
 def scan_text(rel: str, text: str, denylist: list | None = None) -> list[dict]:
     findings = []
     for lineno, line in enumerate(text.splitlines(), start=1):
+        ns_spans = [(m.start(), m.end()) for m in _OOXML_NS_URL.finditer(line)]
         for rule, regex, desc, sev in COMPILED:
             for match in regex.finditer(line):
+                if rule == "base64-secret" and any(a <= match.start() and match.end() <= b for a, b in ns_spans):
+                    continue
                 value = match.group(1) if rule == "credential-assign" else match.group(0)
                 if allowed(rule, value):
                     continue
