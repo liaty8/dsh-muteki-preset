@@ -1284,6 +1284,10 @@ class TestWriteup(BoardCase):
         self.assertIn("writeup-t-wu/img/w1-打开登录页.png", rd)
 
         self.board("flag", "flag{wu}", "--source", "resp")
+        self.board(
+            "writeup", "add", "提交 flag", "拿到 flag 后按题目格式提交。",
+            "--url", "http://1.2.3.4:8080/submit",
+        )
         self.board("writeup", "build", "--intro", "某赛 web 题记录")
         md_path = self.db.parent / "writeup-t-wu.md"
         self.assertTrue(md_path.exists())
@@ -1291,7 +1295,11 @@ class TestWriteup(BoardCase):
         self.assertTrue(md.startswith("# t-wu Writeup\n"))
         self.assertIn("某赛 web 题记录", md)
         self.assertIn("## 1. 打开登录页", md)
-        self.assertIn("`http://1.2.3.4:8080/`", md)
+        # 正文里已经写了 URL → build 不再重复单独出单独一行（正文里的 URL 不带反引号）
+        self.assertIn("访问 http://1.2.3.4:8080/ 看到登录框。", md)
+        self.assertNotIn("`http://1.2.3.4:8080/`", md)
+        # 正文没写 URL 的步骤 → 单独出一行
+        self.assertIn("`http://1.2.3.4:8080/submit`", md)
         self.assertIn("![打开登录页](writeup-t-wu/img/w1-打开登录页.png)", md)
         self.assertIn("## Flag", md)
         self.assertIn("flag{wu}", md)
@@ -1376,6 +1384,35 @@ class TestWriteup(BoardCase):
         self.assertTrue(md.startswith("# 我的 Writeup\n"))
         link = md.split("![步骤](", 1)[1].split(")", 1)[0]
         self.assertTrue((out_md.parent / link).is_file(), "换 --out 后图片链接应按相对路径重算")
+
+    def test_readonly_scratch_source_is_cleaned(self) -> None:
+        """实机抓到的坑：PowerShell Copy-Item 从只读 CUA 附件对象拷来的图保留只读位，unlink 会 PermissionError。"""
+        import stat
+
+        self.board("use", "t-wu-ro")
+        scratch = self.db.parent / "cua-1.png"
+        scratch.parent.mkdir(parents=True, exist_ok=True)
+        scratch.write_bytes(self.PNG)
+        os.chmod(scratch, stat.S_IREAD)
+        attrs = getattr(os.stat(scratch), "st_file_attributes", 0)
+        if attrs:
+            self.assertTrue(attrs & stat.FILE_ATTRIBUTE_READONLY, "前置：模拟只读附件拷贝")
+        out = self.board("writeup", "add", "只读源图", "正文", "--image", str(scratch)).stdout
+        self.assertIn("w1 已记录", out)
+        self.assertFalse(scratch.exists(), "只读的临时截图源也应被清掉")
+        self.assertTrue((self.db.parent / "writeup-t-wu-ro" / "img" / "w1-只读源图.png").is_file())
+
+    def test_del_removes_readonly_stored_image(self) -> None:
+        import stat
+
+        self.board("use", "t-wu-ro2")
+        shot = self._png("r.png")
+        self.board("writeup", "add", "步骤", "正文", "--image", str(shot))
+        img = self.db.parent / "writeup-t-wu-ro2" / "img" / "w1-步骤.png"
+        os.chmod(img, stat.S_IREAD)
+        out = self.board("writeup", "del", "w1").stdout
+        self.assertIn("连同 1 张图", out)
+        self.assertFalse(img.exists(), "只读的成图删步骤时也要删得掉")
 
 
 if __name__ == "__main__":

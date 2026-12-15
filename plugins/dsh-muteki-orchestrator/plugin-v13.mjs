@@ -1086,7 +1086,7 @@ export function apply(ctx, config) {
   2) ego 浏览器：ego_navigate / ego_click / ego_fill 操作页面；ego_screenshot({ path: "${boardDir}\\ego-1.png", inline: false }) 存图（换文件名防撞），再把该文件交给 --image。
   3) 再不行用 chrome-use 的 chrome_screenshot 存文件。都截不到就只记文字，别卡住做题。
 - 记一步：\`{{PYTHON}} {{BOARD}} writeup add "<小标题>" "<人话说明：用了什么方法、在 URL/输入框填了什么、到了哪个页面、看到什么>" --image "<截图文件路径>" [--url "<页面URL>"]\`
-- 写法像人写的题解：写真实的 URL / 输入值 / 回显，按操作顺序；别贴整页 HTML/源码，别用"首先其次最后综上所述"套话。`);
+- 写法像人写的题解：写你做了什么、输入了什么、回显是什么（真实 URL / 表单值 / payload / 命令），按操作顺序；别写成页面元素清单（别逐一罗列占位符/颜色/布局），别贴整页 HTML/源码，别用"首先其次最后综上所述"套话。`);
   };
   /** 工具返回里的写题模式提示（只在开关打开时出现，让主控知道收尾要拼 writeup）。 */
   const writeupHint = () =>

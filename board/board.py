@@ -60,6 +60,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import sys
 import time
 from datetime import datetime, timedelta
@@ -1682,6 +1683,19 @@ def _parse_wid(raw: str) -> int | None:
     return int(text) if text.isdigit() else None
 
 
+def _unlink_force(path: Path) -> None:
+    """删文件；Windows 上只读文件先清只读位再删。
+
+    PowerShell 的 Copy-Item 从只读源（CUA 截图附件对象就是只读的）复制时会保留只读属性，
+    unlink 会 PermissionError——先 chmod 再删。
+    """
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+    path.unlink()
+
+
 def cmd_writeup(args: argparse.Namespace) -> int:
     """写题时间线：worker 边做边记关键步骤+截图；build 按顺序拼成带图的 writeup-<题>.md。
 
@@ -1762,7 +1776,7 @@ def cmd_writeup(args: argparse.Namespace) -> int:
         for srcp, _ext in prepared:
             try:
                 if board_root in srcp.parents and img_root not in srcp.parents:
-                    srcp.unlink()
+                    _unlink_force(srcp)
             except OSError:
                 pass
 
@@ -1830,7 +1844,7 @@ def cmd_writeup(args: argparse.Namespace) -> int:
                 target = (Path(_board_dir(conn)) / str(rel)).resolve()
                 # 只删 writeup 目录里的图，防脏数据把删除打到别处
                 if wu_root in target.parents and target.is_file():
-                    target.unlink()
+                    _unlink_force(target)
                     removed += 1
             except OSError:
                 pass
@@ -1866,9 +1880,10 @@ def cmd_writeup(args: argparse.Namespace) -> int:
         board_root = Path(_board_dir(conn)).resolve()
         for idx, r in enumerate(rows, 1):
             lines += [f"## {idx}. {r['title']}", ""]
-            if r["url"]:
-                lines += [f"`{r['url']}`", ""]
             body = str(r["body"] or "").strip()
+            # 正文里已经写了这个 URL 就不再单独出一行，免得像机器拼的重复
+            if r["url"] and str(r["url"]).strip() not in body:
+                lines += [f"`{str(r['url']).strip()}`", ""]
             if body:
                 lines += [body, ""]
             try:
