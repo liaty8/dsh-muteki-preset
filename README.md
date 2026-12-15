@@ -230,7 +230,7 @@ board.py context --all     # 跨题审计
 
 ### 5. 首解硬 cancel（全覆盖）
 
-本题一旦出现**新增** flag，立即收束**全部在跑 worker**——不只是 `muteki_run` 当前批次，`muteki_tick` / `muteki_dispatch` 派出的脱管 worker 也一样（活 worker 登记 + 旗标哨兵，`flagAlert` 开启时 1s 轮询、否则 2s）。收束 = `subagents.interrupt`（`kind: "ancestor"`）发信号 + receipt `dispose()` 硬收束兜底；中断失败不再静默，进 `subagents.jsonl` 的 `cancel-errors` 并在 run 返回的 `hardCancel.errors` 里报出。用户中断 run 时同样收束在跑 worker。`hardCancelOnFlag: false` 可关首解收束；**bulk 例外**——flag 按题归属，别的题还要打，不做全局收束。**留痕与收束解耦**：bulk / 关开关时哨兵仍把新 flag 落 `flags.jsonl` 点亮横幅，只是不收 worker；极快 worker 在首个 tick 前就写旗并结束时，收尾再扫一次保证横幅不丢。收束后同一对话即可 `board.py use` 切下一题继续，不用新开对话。**首解门槛（防假旗）**：首解判定（横幅 + 收束 + run `stoppedReason=flag`）读 flag 的证据与验证状态——默认 `firstSolveGate=evidence`（绑 `--artifact` 证据或已提交/已确认才算首解，防 worker 编造），可切 `accepted`（只认平台确认，防靶场诱饵）或 `any`（旧行为）；`rejected` 三档都不算首解，已贴横幅的被判错后 `flags.jsonl` 补 `flag-status` 行、工作台灰显「平台判错」。无证据 candidate 不贴不收束，状态推进后下一次扫描补报，真旗不漏。
+本题一旦出现**新增** flag，立即中断所有**解题 worker**——不只是 `muteki_run` 当前批次，`muteki_tick` / `muteki_dispatch` 派出的脱管 worker 也一样（活 worker 登记 + 旗标哨兵，`flagAlert` 开启时 1s 轮询、否则 2s）。**写题录制 worker 豁免**：任务标题以 `[writeup]` 开头（或 `muteki_dispatch` 带 `role: "writeup"`）的专职录制 worker 首解时不被中断、继续在后台跑，任务保持 claimed（run 的 finally 不 reopen），`hardCancel.exempted` 报出被豁免的 childId/taskId/challenge，`subagents.jsonl` 留一笔 `flag-cancel`。收束 = `subagents.interrupt`（`kind: "ancestor"`）发信号 + receipt `dispose()` 硬收束兜底；中断失败不再静默，进 `subagents.jsonl` 的 `cancel-errors` 并在 run 返回的 `hardCancel.errors` 里报出。用户中断 run 时同样收束**全部**在跑 worker（含录制 worker，不豁免）。`hardCancelOnFlag: false` 可关首解收束；**bulk 例外**——flag 按题归属，别的题还要打，不做全局收束。**留痕与收束解耦**：bulk / 关开关时哨兵仍把新 flag 落 `flags.jsonl` 点亮横幅，只是不收 worker；极快 worker 在首个 tick 前就写旗并结束时，收尾再扫一次保证横幅不丢。收束后同一对话即可 `board.py use` 切下一题继续，不用新开对话。**首解门槛（防假旗）**：首解判定（横幅 + 收束 + run `stoppedReason=flag`）读 flag 的证据与验证状态——默认 `firstSolveGate=evidence`（绑 `--artifact` 证据或已提交/已确认才算首解，防 worker 编造），可切 `accepted`（只认平台确认，防靶场诱饵）或 `any`（旧行为）；`rejected` 三档都不算首解，已贴横幅的被判错后 `flags.jsonl` 补 `flag-status` 行、工作台灰显「平台判错」。无证据 candidate 不贴不收束，状态推进后下一次扫描补报，真旗不漏。
 
 **`muteki_dispatch` 的 `name`**：必须小写字母开头、只含小写字母/数字/连字符、≤32 字符、不能是 `lead`、同会话内唯一（宿主命名规则）；不合规在认领 lane 之前直接报错，起子代理失败时自动释放刚认领的 lane，不留孤儿认领。
 
@@ -500,6 +500,7 @@ board.py writeup build --intro "一句话导语"   # 拼成 .muteki-board/writeu
 2. **记一步**：`writeup add "<小标题>" "<人话说明>" --image <截图> [--url <URL>]`——`--image` 可重复；图片必须真实存在且是图片（PNG/JPEG/WebP/GIF 按文件头识别，CUA 附件无扩展名也收），复制进 `.muteki-board/writeup-<题>/img/w<id>-<slug>.<ext>`；黑板目录里的临时截图源文件复制后清掉。
 3. **像人写的题解**：按真实操作顺序，一步一个动作，标题就是这一步在干什么；写真实输入（URL、表单值、payload、命令、回显）；不贴整页 HTML / 源码 dump；不要「首先/其次/最后/综上所述」套话；每张截图前后一句图注。正文可写 `行内代码`、**加粗**、``` 围栏代码块（build 渲染成 Word 样式）。完整准则见技能 `muteki-board` 的 Writeup 章节。
 4. **收尾（Word 文档）**：`writeup build [--title T] [--intro "…"] [--out 路径] [--format docx|md]` 默认拼成 `.muteki-board/writeup-<题>.docx`——人写 writeup 的成品形态：A4、**正文四号（14pt）**、大标题居中、每步 `N. 标题` 走 Word 标题 1（导航窗格可见大纲）、可选 URL 行、正文段落、截图按页宽内嵌居中（高图封顶 19cm）、图下自动图注「图 N 标题」、文末自动带出本题非 `rejected` 的 flag（`Flag` 小节等宽字体）。`--out x.md` 或 `--format md` 出 Markdown 版（图片相对链接）。可反复 build，手改输出会被下次覆盖。
+5. **录制任务与两段式交付**：写题模式下建队列时除解题任务外，另建一条标题以 `[writeup]` 开头（如 `[writeup] 录制 Whois 题关键节点截图`、优先级 2）的录制任务，与解题任务同轮派出；它由专职录制 worker 完成（专用 `workerPromptWriteup`：只录制不解题，每条 board 命令用 `$env:MUTEKI_CHALLENGE='<题>'` / `--challenge` 钉死本题，主控切题不串板）。首解返回（advice 提示首解即报）后主控立即报 flag 并开始下一题，**不等 writeup、此时不说「已交付」**；录制 worker 首解收束豁免、后台继续跑，完成后投递消息回来，主控再对旧题 `board.py writeup build --challenge <旧题名> --out <目标 docx>` 并检查 docx 含 flag 与图片后说「已交付」。用户手动中断时全部收束（含录制 worker）。
 
 ---
 
@@ -570,7 +571,7 @@ dsh-muteki-preset/
 | `maxCostUsdPerHour` | 按 mode（$15 / $5） | 每题每小时成本上限（估算口径） |
 | `maxRunsPerChallenge` | 按 mode（300 / 100） | 整题累计派单总闸，不随小时重置 |
 | `maxCostUsdPerChallenge` | 按 mode（$50 / $15） | 整题累计成本总闸 |
-| `hardCancelOnFlag` | `true` | 出现本轮 flag 后中断同批子代理 |
+| `hardCancelOnFlag` | `true` | 出现本轮 flag 后中断解题子代理（`[writeup]` 开头任务 / `role: "writeup"` 的录制 worker 首解豁免、后台继续；用户中断时全部收束） |
 | `writeup` | `false` | 写题模式：派单提示词追加截图+步骤录制要求（优先 `cua_run_code`，退回 ego 浏览器 / chrome-use），收尾 `writeup build` 拼带图题解；工作台「Writeup 录制」开关写同名 settings 键 |
 | `claudeBin` | `claude` | Claude Code CLI 路径 |
 | `claudeConfigDir` | 空 | 独立配置目录（建议指向一个干净、无插件的 config） |

@@ -880,7 +880,7 @@ export function apply(ctx, config) {
   // 只要有活 worker 哨兵就轮询黑板、新 flag 落账横幅；非 bulk 且 hardCancelOnFlag 未显式关
   // 时再中断全部活 worker（bulk/关开关只留痕不收束）。muteki_run 批等期间由 run 自己轮询并负责中断
   // （runPolling 计数让哨兵让位，避免双倍读板）。
-  const liveWorkers = new Map(); // childId → { parent, challenge, cwd, activation }
+  const liveWorkers = new Map(); // childId → { parent, challenge, cwd, activation, role, taskId }
   const flagSeenByChallenge = new Map(); // challenge → Set
   const seenFor = (challenge) => {
     let seen = flagSeenByChallenge.get(challenge);
@@ -896,12 +896,26 @@ export function apply(ctx, config) {
   let watchChallenge = null;
   let runPolling = 0;
 
-  /** 中断全部活 worker：interrupt 发信号 + dispose 硬收束；失败不再静默吞掉。 */
+  /**
+   * 中断活 worker：interrupt 发信号 + dispose 硬收束；失败不再静默吞掉。
+   * reason==="flag"（首解）：只中断解题 worker；role==="writeup" 的录制 worker 豁免，
+   *   继续在后台跑（记入 exempted 返回给 run 与留痕）。
+   * reason==="interrupted"（用户中断）：一律收束，不豁免（录制 worker 也停）。
+   */
   const cancelAllWorkers = (reason) => {
     const subagents = ctx.get("subagents");
     let cancelled = 0;
     const errors = [];
+    const exempted = [];
     for (const [childId, worker] of liveWorkers) {
+      if (reason === "flag" && worker.role === "writeup") {
+        exempted.push({
+          childId,
+          ...(typeof worker.taskId === "number" ? { taskId: worker.taskId } : {}),
+          challenge: worker.challenge,
+        });
+        continue;
+      }
       try {
         // interrupt 是 fire-and-return：信号立即发出，已收束的目标是可接受的 no-op。
         subagents?.interrupt(childId, { kind: "ancestor", agent: worker.parent });
@@ -926,7 +940,13 @@ export function apply(ctx, config) {
         ctx.logger?.warn?.("muteki: %d 个 worker 中断失败（%s）：%s", errors.length, reason, errors.join("; "));
       } catch { /* 日志也不许抛 */ }
     }
-    return { cancelled, errors };
+    if (reason === "flag") {
+      // 可 grep 的收束留痕：收了几条、豁免了哪些录制 worker（复盘/验收用）。
+      try {
+        logSubagent("flag-cancel", { reason, cancelled, errors, exempted });
+      } catch { /* 留痕失败不阻断 */ }
+    }
+    return { cancelled, errors, exempted };
   };
 
   const stopWatch = () => {
@@ -991,8 +1011,15 @@ export function apply(ctx, config) {
       mode: resolveLimits(cfg()).mode, cancel: hardCancelArmed() ? "on" : "off", gate: solveGate(),
     });
   };
-  const trackWorker = (activation, parent, challenge, cwd) => {
-    liveWorkers.set(activation.childId, { parent, challenge, cwd, activation });
+  const trackWorker = (activation, parent, challenge, cwd, meta = {}) => {
+    liveWorkers.set(activation.childId, {
+      parent,
+      challenge,
+      cwd,
+      activation,
+      role: meta.role === "writeup" ? "writeup" : "solver",
+      taskId: typeof meta.taskId === "number" ? meta.taskId : undefined,
+    });
     const result = activation.result?.promise ?? activation.result;
     Promise.resolve(result).catch(() => {}).finally(() => {
       liveWorkers.delete(activation.childId);
@@ -1085,18 +1112,70 @@ export function apply(ctx, config) {
      把 shot.path 交给下面的 --image。报 APP_APPROVAL_UNAVAILABLE / MODEL_DOES_NOT_SUPPORT_IMAGES 或其它错就换 2)。
   2) ego 浏览器：ego_navigate / ego_click / ego_fill 操作页面；ego_screenshot({ path: "${boardDir}\\ego-1.png", inline: false }) 存图（换文件名防撞），再把该文件交给 --image。
   3) 再不行用 chrome-use 的 chrome_screenshot 存文件。都截不到就只记文字，别卡住做题。
-- 记一步：\`{{PYTHON}} {{BOARD}} writeup add "<小标题>" "<人话说明：用了什么方法、在 URL/输入框填了什么、到了哪个页面、看到什么>" --image "<截图文件路径>" [--url "<页面URL>"]\`
+- 记一步：\`{{PYTHON}} {{BOARD}} writeup add "<小标题>" "<人话说明：用了什么方法、在 URL/输入框填了什么、到了哪个页面、看到什么>" --image "<截图文件路径>" [--url "<页面URL>"] --challenge "${challenge || "default"}"\`
 - 写法像人写的题解：写你做了什么、输入了什么、回显是什么（真实 URL / 表单值 / payload / 命令），按操作顺序；正文可用 \`行内代码\`、**加粗** 和 \`\`\` 围栏代码块（build 按 Word 样式渲染）；别写成页面元素清单（别逐一罗列占位符/颜色/布局），别贴整页 HTML/源码，别用"首先其次最后综上所述"套话。`);
   };
   /** 工具返回里的写题模式提示（只在开关打开时出现，让主控知道收尾要拼 writeup）。 */
   const writeupHint = () =>
     writeupOn()
-      ? "\n写题模式已开：worker 会把关键步骤+截图记入 writeup 时间线（board.py writeup list 可看）；收尾用 board.py writeup build 生成带图的 Word 题解 writeup-<题>.docx（写法见 muteki-board 技能）。"
+      ? "\n写题模式已开：worker 会把关键步骤+截图记入 writeup 时间线（board.py writeup list 可看）；收尾用 board.py writeup build 生成带图的 Word 题解 writeup-<题>.docx（写法见 muteki-board 技能）。录制任务请以 [writeup] 开头建在队列里（如 `[writeup] 录制 Whois 题关键节点截图`，优先级 2，与解题任务同轮派出）：首解硬收束时它豁免、后台继续录，完成后主控收到通知再对旧题 build 并说「已交付」。"
       : "";
+
+  /** 任务角色：标题以 [writeup] 开头 → 专职录制 worker（首解收束豁免）；其余 solver。
+   *  只看标题，不看详情/正文（避免解题任务里出现 writeup 字样被误判）。 */
+  const roleOfTask = (task) => (/^\[writeup\]/i.test(String(task?.title || "").trim()) ? "writeup" : "solver");
+
+  /** 录制 worker 的钉题纪律：主控随时会 board.py use 下一题，每条 board 命令都要用环境变量钉死本题。 */
+  const writeupPinBlock = (challenge) => {
+    const ch = String(challenge || "default");
+    const psCh = ch.replace(/'/g, "''");
+    return `\n\n## 钉题纪律（writeup 录制 worker 必读）
+主控拿到 flag 后会立刻切到下一题（board.py use 新题），全局「当前题」随时会变。你在 shell 里执行每一条涉及 board.py 的命令，都必须以 \`$env:MUTEKI_CHALLENGE='${psCh}';\` 开头（放在调用 {{PYTHON}} {{BOARD}} 之前），writeup add / writeup build 也加 --challenge ${ch}。绝对不要运行 board.py use；绝对不要依赖「当前题」（不带环境变量就会把内容读/写到别的题）。例：\`$env:MUTEKI_CHALLENGE='${psCh}'; & {{PYTHON}} {{BOARD}} context\``;
+  };
+
+  /** 专职 writeup 录制 worker 提示词：只录制不解题；与解题 worker 并行，首解收束时豁免、后台继续。 */
+  const workerPromptWriteup = (task, challenge, remainingMs, cwd) => {
+    const ch = String(challenge || "default");
+    const psCh = ch.replace(/'/g, "''");
+    const pin = `$env:MUTEKI_CHALLENGE='${psCh}';`;
+    const boardDir = join(cwd || ".", ".muteki-board");
+    return fillCmd(`你是题 ${ch} 的专职 writeup 录制 worker，和解题 worker 并行工作。只录制关键步骤与真实截图，不解题。
+任务编号：t${task.id}
+标题：${task.title}
+详情：${task.detail || "（无）"}${writeupPinBlock(challenge)}
+
+## 你只负责录制
+- 不要在黑板写 flag、不要改事实/死路/别人的任务；你唯一要写黑板的命令是：
+  \`${pin} & {{PYTHON}} {{BOARD}} writeup add "<小标题>" "<人话说明>" --image "<真实截图路径>" [--url "<页面URL>"] --challenge ${ch}\`
+  以及收尾的 \`${pin} & {{PYTHON}} {{BOARD}} task done ${task.id}\`。
+
+## 步骤
+a) 先看本题现状：\`${pin} & {{PYTHON}} {{BOARD}} context\` 看 fact/deadend/flag；\`${pin} & {{PYTHON}} {{BOARD}} writeup list\` 看已录了哪几步（w 编号/标题，已录的不要重复录）。已有 flag 或解法 fact → 直接按它复现录制；还没有 → 先把现在能录的录了（题目首页、正常查询/正常行为页面）。
+b) 关键节点要留下真实截图（不要伪造、不要抓前端贴文本），按优先级（前一种不可用才换下一种）：
+   1) DSH 电脑操控（首选，工具 cua_run_code，程序里全局 cua）：
+      inspect(await cua.listApps())   // 没开浏览器再 inspect(await cua.findApps("Edge"))
+      const app = await cua.getApp("<上面的 id>"); const wins = await app.getWindows();
+      const win = await app.getWindow(wins.find(w => w.title.includes("靶场")).windowId);
+      const shot = await win.getScreenshot(); inspect(shot); inspect(shot.path);
+      把 shot.path 交给 --image。报 APP_APPROVAL_UNAVAILABLE / MODEL_DOES_NOT_SUPPORT_IMAGES 或其它错就换 2)。
+   2) ego 浏览器：ego_navigate / ego_click / ego_fill 操作页面；ego_screenshot({ path: "${boardDir}\\ego-1.png", inline: false }) 存图（换文件名防撞），再把该文件交给 --image。
+   3) 再不行用 chrome-use 的 chrome_screenshot 存文件。都截不到就只记文字，并在最终回复里说明缺图。
+c) 等首解：若本题还没有 flag/解法 fact，就每隔 15–30 秒重查一次：\`Start-Sleep -Seconds 20\` 后再 \`${pin} & {{PYTHON}} {{BOARD}} context\`。不要空转刷屏，单次 sleep 可以长一点。
+d) 首解出现后：用黑板 fact/flag 里的 payload 与 URL 自己复现一遍（例如在地址栏打开注入用的 URL），截图 flag 回显；把「利用步骤（payload/输入是什么、为什么有效，用解题 fact 的人话转述）」和「flag 回显」用 writeup add 记进本题时间线。常见四类步骤：首页、正常行为、利用复现、flag 回显——已有哪步就补缺的。
+e) 停止边界：总等待/录制时间不超过约 15 分钟（且不晚于下面预算里的本轮剩余时间）。超时仍无首解 → 把已录内容留在黑板，\`${pin} & {{PYTHON}} {{BOARD}} task done ${task.id}\`，最终回复里说清缺哪一步、为什么。已录到 flag 回显且没有明显缺口 → 尽快收尾：task done ${task.id}，返回简短摘要（记录了几步 w 编号、覆盖了哪些节点、有无缺图、提醒主控 build）。
+f) 不要自己 build docx、不要交付——那是主控收到你完成通知后的事。完成后正常结束（你的完成消息会自动投递给主控）。
+
+## 写法（像人写的题解）
+- writeup add 的说明写你做了什么、输入了什么、回显是什么（真实 URL / 表单值 / payload / 命令），按操作顺序；正文可用 \`行内代码\`、**加粗** 和 \`\`\` 围栏代码块（主控 build 时按 Word 样式渲染）；别写成页面元素清单（别逐一罗列占位符/颜色/布局），别贴整页 HTML/源码，别用"首先其次最后综上所述"套话。
+
+## 预算（软收敛，硬闸仍会拦）
+${budgetLine(challenge, remainingMs)}`);
+  };
 
   const workerPrompt = (task, contextText, challenge, remainingMs) => fillCmd(`你是 Muteki 蜂群的一名 Worker，只执行下面这一个有界 Step。
 
 当前题：${challenge || "default"}（黑板已按题隔离；你的所有黑板命令都只作用于这道题，不会看到旧题的结论）
+若主控可能已切题：所有 board.py 命令用 --challenge ${challenge || "default"} 或先 $env:MUTEKI_CHALLENGE='${String(challenge || "default").replace(/'/g, "''")}' 钉死本题。
 
 ## 团队黑板（只读摘要）
 ${contextText}
@@ -1145,16 +1224,30 @@ ${budgetLine(challenge, remainingMs)}
 3. 不写没有证据的"事实"；不确定的内容省略 --artifact（会记为 observation）。黑板**没有 \`observation\` 子命令**：记观察一律用不带 \`--artifact\` 的 \`fact\`，不要试 \`board.py observation\`（会 argparse 报错浪费一轮）。
 4. 打出本题 flag 后写回并 task done，立即结束，不要续做别的任务。`);
 
-  /** 认领并派发一个任务；返回 activation 或 null（认领失败）。 */
+  /** 认领并派发一个任务；返回 activation 或 null（认领失败）。
+   *  role：opts.role 显式优先，否则按任务标题（[writeup] 开头）判 roleOfTask。
+   *  writeup 角色用专职录制提示词 workerPromptWriteup（不叠 writeupBlock/lessons），
+   *  label 改 writeup-t<id> 便于在日志/收束留痕里认人；bulk 分支保持原样。 */
   const dispatchTask = async (task, parent, exec, cwd, args, contextText, challenge, opts = {}) => {
     const claim = runBoard(["task", "claim", String(task.id), "--owner", parent.id], cwd);
     if (claim.status !== 0) return null;
+    const role = opts.role || roleOfTask(task);
+    const label = opts.bulk
+      ? `bulk-t${task.id}`
+      : role === "writeup"
+        ? `writeup-t${task.id}`
+        : `tick-t${task.id}`;
+    const promptText = opts.bulk
+      ? workerPromptBulk(task, challenge, opts.remainingMs) + lessonsBlock(cwd, challenge)
+      : role === "writeup"
+        ? workerPromptWriteup(task, challenge, opts.remainingMs, cwd)
+        : workerPrompt(task, contextText, challenge, opts.remainingMs) + writeupBlock(cwd, challenge) + lessonsBlock(cwd, challenge);
     notePending(challenge);
     armWatch(cwd, challenge);
     const activation = await ctx.get("subagents").startActivation({
       provider: "spawn",
-      label: opts.bulk ? `bulk-t${task.id}` : `tick-t${task.id}`,
-      prompt: [{ type: "text", text: (opts.bulk ? workerPromptBulk(task, challenge, opts.remainingMs) : workerPrompt(task, contextText, challenge, opts.remainingMs) + writeupBlock(cwd, challenge)) + lessonsBlock(cwd, challenge) }],
+      label,
+      prompt: [{ type: "text", text: promptText }],
       parent,
       signal: exec.signal,
       delivery: "parent",
@@ -1164,7 +1257,7 @@ ${budgetLine(challenge, remainingMs)}
         : {}),
     });
     noteWorker(activation.childId, challenge);
-    trackWorker(activation, parent, challenge, cwd);
+    trackWorker(activation, parent, challenge, cwd, { role, taskId: task.id });
     recordRun(challenge);
     return activation;
   };
@@ -1248,7 +1341,7 @@ ${budgetLine(challenge, remainingMs)}
           if (!activation) continue;
           attempts.set(task.id, (attempts.get(task.id) || 0) + 1);
           pool.set(activation.childId, { task, activation, baseline });
-          dispatched.push({ taskId: task.id, childId: activation.childId, name: activation.name });
+          dispatched.push({ taskId: task.id, childId: activation.childId, name: activation.name, role: roleOfTask(task) });
           rounds += 1;
           peakPool = Math.max(peakPool, pool.size);
         }
@@ -1326,7 +1419,7 @@ ${budgetLine(challenge, remainingMs)}
     description:
       "派发一个 Muteki 子代理执行一个有界 Step。可选先认领 lane（同一目标同时只允许一个执行者），" +
       "并受额度闸门约束（每小时派单/成本 + 整题累计总闸，按 mode 取预设）。子代理是全新上下文，不会继承当前会话历史；" +
-      "任务描述要自带背景、预期证据和停止边界。派出的 worker 受首解硬 cancel 保护：本题出现新 flag 时自动中断（bulk 除外）。",
+      "任务描述要自带背景、预期证据和停止边界。派出的 worker 受首解硬 cancel 保护：本题出现新 flag 时自动中断；role=writeup 的专职录制 worker 豁免、继续后台跑（用户中断时仍收束；bulk 除外）。",
     parameters: {
       prompt: {
         type: "string",
@@ -1339,6 +1432,11 @@ ${budgetLine(challenge, remainingMs)}
         type: "string",
         description:
           "子代理短名：必须小写字母开头，只含小写字母/数字/连字符，≤32 字符，不能是 lead，同会话内唯一；不合规会在认领 lane 之前直接报错。省略时自动生成。",
+      },
+      role: {
+        type: "string",
+        description:
+          "solver（默认）或 writeup；writeup 角色是专职录制 worker：首解收束时豁免、继续后台录制（用户中断仍会收束），提示词自动补钉题纪律（MUTEKI_CHALLENGE）。",
       },
       lane: {
         type: "string",
@@ -1376,6 +1474,7 @@ ${budgetLine(challenge, remainingMs)}
           name: { type: "string", required: true },
           cwd: { type: "string", required: true },
           challenge: { type: "string", required: true },
+          role: { type: "string", required: true },
         },
       },
       render: (_args, value) => [
@@ -1441,13 +1540,14 @@ ${budgetLine(challenge, remainingMs)}
 
       notePending(challenge);
       armWatch(cwd, challenge);
+      const role = args.role === "writeup" ? "writeup" : "solver";
       let activation;
       try {
         activation = await subagents.startActivation({
           provider: "spawn",
-          label: args.name || "muteki-worker",
+          label: args.name || (role === "writeup" ? "writeup-worker" : "muteki-worker"),
           ...(args.name ? { name: args.name } : {}),
-          prompt: [{ type: "text", text: args.prompt + "\n\n## 预算（软收敛，硬闸仍会拦）\n" + budgetLine(challenge) + writeupBlock(cwd, challenge) + lessonsBlock(cwd, challenge) }],
+          prompt: [{ type: "text", text: args.prompt + "\n\n## 预算（软收敛，硬闸仍会拦）\n" + budgetLine(challenge) + (role === "writeup" ? writeupPinBlock(challenge) : "") + writeupBlock(cwd, challenge) + lessonsBlock(cwd, challenge) }],
           parent,
           signal: exec.signal,
           delivery: "parent",
@@ -1470,9 +1570,9 @@ ${budgetLine(challenge, remainingMs)}
       }
 
       noteWorker(activation.childId, challenge);
-      trackWorker(activation, parent, challenge, cwd);
+      trackWorker(activation, parent, challenge, cwd, { role });
       recordRun(challenge);
-      return { kind: "activation", childId: activation.childId, name: activation.name, cwd, challenge };
+      return { kind: "activation", childId: activation.childId, name: activation.name, cwd, challenge, role };
     },
   }));
 
@@ -1481,7 +1581,7 @@ ${budgetLine(challenge, remainingMs)}
     description:
       "驱动一轮 Muteki 调度：从黑板任务队列取最高优先级的 open 任务（最多 limit 个），" +
       "原子认领后各派一个全新上下文的子代理执行，返回派单结果。子代理结束后会把结论写回黑板并把任务标 done。" +
-      "派出的 worker 受首解硬 cancel 保护：本题出现新 flag 时自动中断，不用人工逐个收（bulk 除外）。",
+      "派出的 worker 受首解硬 cancel 保护：本题出现新 flag 时自动中断解题 worker；标题以 [writeup] 开头的录制任务豁免、继续后台跑（用户中断时仍全部收束；bulk 除外）。",
     parameters: {
       limit: {
         type: "number",
@@ -1523,6 +1623,7 @@ ${budgetLine(challenge, remainingMs)}
                 taskId: { type: "number", required: true },
                 childId: { type: "string", required: true },
                 name: { type: "string", required: true },
+                role: { type: "string", required: true },
               },
             },
           },
@@ -1572,6 +1673,7 @@ ${budgetLine(challenge, remainingMs)}
           taskId: task.id,
           childId: activation.childId,
           name: activation.name,
+          role: roleOfTask(task),
         });
       }
       return { kind: "tick", dispatched, cwd, challenge };
@@ -1583,7 +1685,7 @@ ${budgetLine(challenge, remainingMs)}
     description:
       "自动循环驱动 Muteki 蜂群：反复从任务队列认领 open 任务并派子代理，等这一批完成后检查黑板，" +
       "队列空、出现 flag、超时、额度用尽、用户中断（interrupted）或连续多轮无进展（stagnation）就停止，返回 stoppedReason、quota 明细与 resumeAt。" +
-      "首解/中断时硬收束全部在跑 worker（含 tick/dispatch 派出的），收束结果见 hardCancel；hardCancelOnFlag=false 可关首解收束。" +
+      "首解时只中断解题 worker（标题以 [writeup] 开头的录制任务豁免、继续后台跑）；用户中断时全部收束（含录制 worker）；收束结果见 hardCancel（含 exempted）；hardCancelOnFlag=false 可关首解收束。" +
       "mode=bulk 时改走靶场批量路径：完成驱动并发池（tier lite/standard/max = 池 4/8/16），任一 worker 结束立刻补派，" +
       "flag 按题归属、不做全局首解 cancel、无停滞熔断；整批题共用一个 challenge，适合一次打几十上百道独立题。" +
       "派单速率用令牌桶（开局可突发 burstRuns 个，之后按 maxRunsPerHour 回填）；" +
@@ -1645,6 +1747,7 @@ ${budgetLine(challenge, remainingMs)}
                 taskId: { type: "number", required: true },
                 childId: { type: "string", required: true },
                 name: { type: "string", required: true },
+                role: { type: "string", required: true },
               },
             },
           },
@@ -1666,13 +1769,27 @@ ${budgetLine(challenge, remainingMs)}
           // 首解即报：是否解出 flag + 给主会话的下一步提示（跳过 review 直接报 flag）
           solved: { type: "boolean" },
           advice: { type: "string" },
-          // 首解/用户中断时发出的 worker 收束（覆盖 tick/dispatch 派出的活 worker）
+          // 首解/用户中断时发出的 worker 收束（覆盖 tick/dispatch 派出的活 worker）；
+          // 首解时 exempted = 被豁免、继续后台跑的 [writeup] 录制 worker（用户中断时恒为空）
           hardCancel: {
             type: "object",
             additionalProperties: false,
             properties: {
               cancelled: { type: "number", required: true },
               errors: { type: "array", required: true, items: { type: "string" } },
+              exempted: {
+                type: "array",
+                required: true,
+                items: {
+                  type: "object",
+                  additionalProperties: false,
+                  properties: {
+                    childId: { type: "string", required: true },
+                    taskId: { type: "number" },
+                    challenge: { type: "string" },
+                  },
+                },
+              },
             },
           },
           bulk: {
@@ -1713,9 +1830,16 @@ ${budgetLine(challenge, remainingMs)}
               ? "\n被用户中断而停止（不是额度用尽）；未做完的任务已释放回队列，可再跑一次 muteki_run 继续。"
               : "") +
             (value.hardCancel
-              ? `
-首解硬收束：已向 ${value.hardCancel.cancelled} 个在跑 worker 发出中断（含 tick/dispatch 派出的）` +
-                (value.hardCancel.errors.length ? `；${value.hardCancel.errors.length} 个失败已留痕 subagents.jsonl` : "")
+              ? value.stoppedReason === "interrupted"
+                ? `
+用户中断收束：已中断 ${value.hardCancel.cancelled} 个在跑 worker（含 tick/dispatch 派出的）` +
+                  (value.hardCancel.errors.length ? `；${value.hardCancel.errors.length} 个失败已留痕 subagents.jsonl` : "")
+                : `
+首解硬收束：已中断 ${value.hardCancel.cancelled} 个解题 worker（含 tick/dispatch 派出的）` +
+                  (value.hardCancel.exempted && value.hardCancel.exempted.length
+                    ? `；豁免 ${value.hardCancel.exempted.length} 个 [writeup] 录制 worker 继续在后台运行（不随首解中断）`
+                    : "") +
+                  (value.hardCancel.errors.length ? `；${value.hardCancel.errors.length} 个失败已留痕 subagents.jsonl` : "")
               : "") +
             (value.advice ? `\n${value.advice}` : "") +
             (value.quota
@@ -1850,6 +1974,7 @@ ${budgetLine(challenge, remainingMs)}
             taskId: task.id,
             childId: activation.childId,
             name: activation.name,
+            role: roleOfTask(task),
           });
         }
         if (batch.length === 0) {
@@ -1955,9 +2080,16 @@ ${budgetLine(challenge, remainingMs)}
         dispatched,
         flags: freshFlags().map(flagValue),
         solved: stoppedReason === "flag",
-        // 首解即报：提示主会话别等 review，立刻报 flag / 提交（比赛抢速度）
+        // 首解即报：提示主会话别等 review，立刻报 flag / 提交（比赛抢速度）；
+        // 有豁免的 [writeup] 录制 worker 在后台跑时走两段式交付（先报 flag 开下一题，录像完成再 build + 说已交付）。
         ...(cfg().flagAlert && stoppedReason === "flag"
-          ? { advice: "首解即报：已解出 flag，立即向用户报出 flag 值并提交（有平台提交能力则提交），跳过 review。" }
+          ? {
+              advice:
+                "首解即报：已解出 flag，立即向用户报出 flag 值并提交（有平台提交能力则提交），跳过 review。" +
+                (hardCancel?.exempted?.length
+                  ? "不要等 writeup，也不要现在说「已交付」：豁免的录制 worker 仍在后台跑；你可以直接开始下一题。收到它的完成通知后，对那道题执行 board.py writeup build --challenge <旧题名> --out <目标 docx>，验证后再向用户说已交付。"
+                  : ""),
+            }
           : {}),
         stoppedReason,
         quota: quotaSummary(exitQuota),
@@ -1973,7 +2105,11 @@ ${budgetLine(challenge, remainingMs)}
       } finally {
         // 无论正常结束、超时还是被用户中断，都把本轮「派出但没做完」的任务
         // 释放回 open，避免任务卡死在 claimed 让下一轮 muteki_run 取到空队列。
+        // 例外：首解收束时豁免的 [writeup] 录制 worker 仍在后台跑（还挂在 liveWorkers 上）——
+        // 它的任务保持 claimed，不 reopen，免得被后续派单重复认领。
+        const exemptIds = new Set((hardCancel?.exempted || []).map((x) => x.childId));
         for (const item of dispatched) {
+          if (exemptIds.has(item.childId) && liveWorkers.has(item.childId)) continue;
           try {
             runBoard(["task", "reopen", String(item.taskId)], cwd);
           } catch {

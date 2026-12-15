@@ -1695,3 +1695,219 @@ test("writeup 开关: bulk 批量模式共用题名，不注入 writeup 块", { 
     },
   );
 });
+// ── writeup 录制 worker 首解豁免（[writeup] 任务 / role=writeup）────────────────
+
+test("writeup 豁免: 首解只杀解题 worker，[writeup] 录制 worker 豁免续跑、任务保持 claimed、advice 两段式", { skip: SKIP_REASON }, async () => {
+  let releaseWriteup = false;
+  await withHarness(
+    {
+      config: { flagAlert: true, burstRuns: 100, maxRunsPerHour: 100 },
+      worker: async ({ name, board, cancelled }) => {
+        if (String(name).startsWith("writeup-")) {
+          // 录制 worker：首解后仍活着，直到测试放行才收尾
+          const guard = Date.now() + 8000;
+          while (!releaseWriteup && !cancelled() && Date.now() < guard) await sleep(50);
+          board(["task", "done", "1"]);
+          return;
+        }
+        await sleep(600);
+        board(["flag", "flag{exempt}", "--source", "t", "--artifact", FLAG_AID]);
+        const guard = Date.now() + 8000;
+        while (!cancelled() && Date.now() < guard) await sleep(50);
+      },
+    },
+    async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
+      h.board(["use", "t-we-exempt"]);
+      h.board(["task", "add", "[writeup] 录制关键节点截图", "--detail", "只录制不解题", "--priority", "2"]); // t1
+      h.board(["task", "add", "解题：拿到 flag", "--detail", "预期证据+停止边界", "--priority", "3"]); // t2
+      const out = await h.call("muteki_run", { challenge: "t-we-exempt", limit: 2 });
+      assert.equal(out.stoppedReason, "flag");
+      assert.equal(out.solved, true);
+      assert.equal(out.dispatched.length, 2);
+      const byRole = Object.fromEntries(out.dispatched.map((d) => [d.role, d]));
+      assert.equal(byRole.writeup.taskId, 1, "t1（[writeup] 开头）应是 writeup 角色");
+      assert.equal(byRole.solver.taskId, 2, "t2 应是 solver 角色");
+      assert.equal(out.hardCancel.cancelled, 1, "首解只中断 1 个解题 worker");
+      assert.equal(out.hardCancel.exempted.length, 1, "1 个 writeup 录制 worker 豁免");
+      assert.equal(out.hardCancel.exempted[0].childId, byRole.writeup.childId);
+      assert.equal(out.hardCancel.exempted[0].taskId, 1);
+      assert.equal(out.hardCancel.exempted[0].challenge, "t-we-exempt");
+      const writeupRec = h.activations.find((a) => a.childId === byRole.writeup.childId);
+      const solverRec = h.activations.find((a) => a.childId === byRole.solver.childId);
+      assert.ok(solverRec.interrupted && solverRec.disposed, "解题 worker 应被中断+dispose");
+      assert.ok(!writeupRec.interrupted && !writeupRec.disposed, "录制 worker 不应被中断/dispose");
+      assert.equal(writeupRec.opts.label, "writeup-t1");
+      const wp = writeupRec.opts.prompt[0].text;
+      assert.ok(wp.includes("专职 writeup 录制 worker"), "writeup 角色应用专用提示词");
+      assert.ok(wp.includes("$env:MUTEKI_CHALLENGE='t-we-exempt'"), "提示词应带钉题环境变量示例");
+      assert.ok(wp.includes("绝对不要运行 board.py use"));
+      assert.ok(wp.includes("--challenge t-we-exempt"));
+      assert.ok(wp.includes("task done 1"));
+      assert.ok(wp.includes("cua_run_code") && wp.includes("ego_screenshot"), "仍保留截图三级退回");
+      const sp = solverRec.opts.prompt[0].text;
+      assert.ok(sp.includes("你是 Muteki 蜂群的一名 Worker"), "solver 仍用普通提示词");
+      assert.ok(sp.includes("若主控可能已切题"), "solver 提示词也补了钉题提示");
+      // 任务状态：writeup 仍 claimed（finally 不 reopen），solver 被 reopen 回 open
+      const rows = JSON.parse(h.board(["task", "list", "--status", "all", "--json"]).stdout);
+      assert.equal(rows.find((r) => r.id === 1).status, "claimed", "豁免的 writeup 任务保持 claimed");
+      assert.equal(rows.find((r) => r.id === 2).status, "open", "被收束的解题任务照旧 reopen");
+      // 留痕：subagents.jsonl 有 flag-cancel 且带 exempted
+      const slog = readFileSync(h.ledger("subagents.jsonl"), "utf8");
+      const fc = slog.trim().split("\n").map((x) => JSON.parse(x)).find((r) => r.kind === "flag-cancel");
+      assert.ok(fc, "应留痕 flag-cancel");
+      assert.equal(fc.cancelled, 1);
+      assert.equal(fc.exempted.length, 1);
+      assert.equal(fc.exempted[0].childId, byRole.writeup.childId);
+      // advice 两段式 + render 文案
+      assert.ok(out.advice.includes("跳过 review"));
+      assert.ok(out.advice.includes("不要等 writeup") && out.advice.includes("已交付") && out.advice.includes("writeup build --challenge"), "advice 应两段式提示");
+      const text = h.tools.get("muteki_run").output.render({}, out).map((x) => x.text).join("\n");
+      assert.ok(text.includes("首解硬收束：已中断 1 个解题 worker"), text);
+      assert.ok(text.includes("豁免 1 个 [writeup] 录制 worker 继续在后台运行"), text);
+      // 放行录制 worker：它 mark done 并正常结束
+      releaseWriteup = true;
+      await writeupRec.result;
+      const done = JSON.parse(h.board(["task", "list", "--status", "all", "--json"]).stdout);
+      assert.equal(done.find((r) => r.id === 1).status, "done", "录制 worker 完成后自己标 done");
+    },
+  );
+});
+
+test("writeup 豁免: 哨兵 sweepWatch 路径同样只收解题 worker（tick 派出的 [writeup] 任务续跑）", { skip: SKIP_REASON }, async () => {
+  let releaseWriteup = false;
+  await withHarness(
+    {
+      config: { flagAlert: true },
+      worker: async ({ name, board, cancelled }) => {
+        if (String(name).startsWith("writeup-")) {
+          const guard = Date.now() + 8000;
+          while (!releaseWriteup && !cancelled() && Date.now() < guard) await sleep(50);
+          board(["task", "done", "1"]);
+          return;
+        }
+        await sleep(300);
+        board(["flag", "flag{tickwe}", "--source", "t", "--artifact", FLAG_AID]);
+        const guard = Date.now() + 8000;
+        while (!cancelled() && Date.now() < guard) await sleep(50);
+      },
+    },
+    async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
+      h.board(["use", "t-tick-we"]);
+      h.board(["task", "add", "[writeup] 录制", "--detail", "x", "--priority", "2"]); // t1
+      h.board(["task", "add", "解题", "--detail", "y", "--priority", "3"]); // t2
+      const tick = await h.call("muteki_tick", { limit: 2 });
+      assert.equal(tick.dispatched.length, 2);
+      assert.deepEqual(tick.dispatched.map((d) => d.role).sort(), ["solver", "writeup"]);
+      const wr = h.activations.find((a) => a.opts.label.startsWith("writeup-"));
+      const sr = h.activations.find((a) => !a.opts.label.startsWith("writeup-"));
+      const guard = Date.now() + 8000;
+      while (!sr.interrupted && Date.now() < guard) await sleep(50);
+      assert.ok(sr.interrupted && sr.disposed, "哨兵应中断解题 worker");
+      assert.ok(!wr.interrupted && !wr.disposed, "哨兵路径也应豁免录制 worker");
+      await sleep(200);
+      const slog = readFileSync(h.ledger("subagents.jsonl"), "utf8");
+      const fc = slog.trim().split("\n").map((x) => JSON.parse(x)).find((r) => r.kind === "flag-cancel");
+      assert.ok(fc && fc.exempted.length === 1, "哨兵路径也应留 flag-cancel 且 exempted=1");
+      releaseWriteup = true;
+      await wr.result;
+      const rows = JSON.parse(h.board(["task", "list", "--status", "all", "--json"]).stdout);
+      assert.equal(rows.find((r) => r.id === 1).status, "done", "录制 worker 完成后自己标 done");
+    },
+  );
+});
+
+test("writeup 豁免: 用户中断不豁免——[writeup] 录制 worker 也一并收束、任务全 reopen", { skip: SKIP_REASON }, async () => {
+  const signal = { aborted: false };
+  await withHarness(
+    {
+      config: { flagAlert: true },
+      worker: async ({ name, cancelled }) => {
+        if (!String(name).startsWith("writeup-")) {
+          await sleep(300);
+          signal.aborted = true; // 模拟用户按下停止
+        }
+        const guard = Date.now() + 8000;
+        while (!cancelled() && Date.now() < guard) await sleep(50);
+      },
+    },
+    async (h) => {
+      h.exec.signal = signal;
+      h.board(["use", "t-int-we"]);
+      h.board(["task", "add", "[writeup] 录制", "--detail", "x", "--priority", "2"]); // t1
+      h.board(["task", "add", "解题", "--detail", "y", "--priority", "3"]); // t2
+      const out = await h.call("muteki_run", { challenge: "t-int-we", limit: 2 });
+      assert.equal(out.stoppedReason, "interrupted");
+      assert.equal(out.hardCancel.cancelled, 2, "用户中断时解题与录制 worker 全部收束");
+      assert.deepEqual(out.hardCancel.exempted, []);
+      assert.ok(h.activations.every((a) => a.interrupted && a.disposed), "两个 worker 都应被中断+dispose");
+      const text = h.tools.get("muteki_run").output.render({}, out).map((x) => x.text).join("\n");
+      assert.ok(text.includes("用户中断收束：已中断 2 个在跑 worker"), text);
+      assert.ok(!text.includes("豁免"), "interrupted 渲染不应提豁免");
+      assert.equal(out.advice, undefined, "interrupted 不给首解 advice");
+      const rows = JSON.parse(h.board(["task", "list", "--status", "all", "--json"]).stdout);
+      assert.equal(rows.find((r) => r.id === 1).status, "open");
+      assert.equal(rows.find((r) => r.id === 2).status, "open");
+    },
+  );
+});
+
+test("writeup 豁免: muteki_dispatch role=writeup 返回 role、补钉题纪律、首解收束时豁免", { skip: SKIP_REASON }, async () => {
+  let releaseWriteup = false;
+  await withHarness(
+    {
+      config: { flagAlert: true },
+      worker: async ({ childId, board, cancelled }) => {
+        if (childId === "child-1") {
+          const guard = Date.now() + 8000;
+          while (!releaseWriteup && !cancelled() && Date.now() < guard) await sleep(50);
+          return;
+        }
+        await sleep(300);
+        board(["flag", "flag{dispwe}", "--source", "t", "--artifact", FLAG_AID]);
+        const guard = Date.now() + 8000;
+        while (!cancelled() && Date.now() < guard) await sleep(50);
+      },
+    },
+    async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
+      h.board(["use", "t-disp-we"]);
+      const d = await h.call("muteki_dispatch", { prompt: "录关键节点截图", role: "writeup" });
+      assert.equal(d.kind, "activation");
+      assert.equal(d.role, "writeup");
+      const prompt = h.activations[0].opts.prompt[0].text;
+      assert.ok(prompt.includes("钉题纪律") && prompt.includes("$env:MUTEKI_CHALLENGE='t-disp-we'"), "role=writeup 的 dispatch 提示词应补钉题纪律");
+      assert.equal(h.activations[0].opts.label, "writeup-worker");
+      h.seedTask("解题任务");
+      const tick = await h.call("muteki_tick", { limit: 1 });
+      assert.equal(tick.dispatched[0].role, "solver");
+      const sr = h.activations[1];
+      const guard = Date.now() + 8000;
+      while (!sr.interrupted && Date.now() < guard) await sleep(50);
+      assert.ok(sr.interrupted && sr.disposed, "哨兵应中断解题 worker");
+      assert.ok(!h.activations[0].interrupted && !h.activations[0].disposed, "role=writeup 的 dispatch worker 应豁免");
+      const fc = readFileSync(h.ledger("subagents.jsonl"), "utf8").trim().split("\n").map((x) => JSON.parse(x)).find((r) => r.kind === "flag-cancel");
+      assert.ok(fc && fc.exempted.length === 1 && fc.exempted[0].childId === "child-1");
+      assert.ok(!("taskId" in fc.exempted[0]), "dispatch 无 taskId 时 exempted 不带 taskId");
+      releaseWriteup = true;
+      await h.activations[0].result;
+      // 普通 dispatch 不带 role → solver
+      const d2 = await h.call("muteki_dispatch", { prompt: "普通一步" });
+      assert.equal(d2.role, "solver");
+    },
+  );
+});
+
+test("writeup 豁免: 角色只看任务标题前缀（详情里的 writeup 字样不算）", { skip: SKIP_REASON }, async () => {
+  await withHarness({ worker: async () => {} }, async (h) => {
+    h.board(["use", "t-we-title"]);
+    h.board(["task", "add", "写 writeup 太慢怎么办", "--detail", "[writeup] 详情里出现也不算", "--priority", "3"]);
+    const tick = await h.call("muteki_tick", { limit: 1 });
+    assert.equal(tick.dispatched.length, 1);
+    assert.equal(tick.dispatched[0].role, "solver");
+    const prompt = h.activations[0].opts.prompt[0].text;
+    assert.ok(prompt.includes("你是 Muteki 蜂群的一名 Worker"));
+    assert.ok(!prompt.includes("专职 writeup 录制 worker"));
+  });
+});
