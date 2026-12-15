@@ -1078,7 +1078,7 @@ export function apply(ctx, config) {
 - 什么时候记：到达关键页面（首页/登录框/上传点/回显或报错/拿到 flag 的那一页）。失败尝试不用逐条记。
 - 截图（前一种不可用才换下一种）：
   1) DSH 电脑操控（首选，工具 cua_run_code，程序里全局 cua）：
-     inspect(await cua.listApps())   // 先看正在运行的应用，找到浏览器的 id
+     inspect(await cua.listApps())   // 看正在运行的应用（没开浏览器就再 inspect(await cua.findApps("Edge")) 找已安装的）
      const app = await cua.getApp("<上面的 id>"); const wins = await app.getWindows();
      const win = await app.getWindow(wins.find(w => w.title.includes("靶场")).windowId);
      const shot = await win.getScreenshot(); inspect(shot); inspect(shot.path);
