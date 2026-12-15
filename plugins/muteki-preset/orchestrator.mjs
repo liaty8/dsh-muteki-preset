@@ -1306,7 +1306,8 @@ ${budgetLine(challenge, remainingMs)}
       },
       name: {
         type: "string",
-        description: "子代理短名：小写字母/数字/连字符，最多 32 字符；省略时自动生成。",
+        description:
+          "子代理短名：必须小写字母开头，只含小写字母/数字/连字符，≤32 字符，不能是 lead，同会话内唯一；不合规会在认领 lane 之前直接报错。省略时自动生成。",
       },
       lane: {
         type: "string",
@@ -1371,6 +1372,17 @@ ${budgetLine(challenge, remainingMs)}
         );
       }
 
+      // 宿主对子代理 name 有命名规则（^[a-z][a-z0-9-]{0,31}$、不能是 lead、兄弟间唯一），
+      // 不合规要到 startActivation 才抛错——那时 lane 已认领，会留孤儿认领。先校验再认领。
+      const AGENT_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+      if (args.name !== undefined && args.name !== null && args.name !== "") {
+        if (typeof args.name !== "string" || !AGENT_NAME.test(args.name) || args.name === "lead") {
+          throw new Error(
+            `name「${args.name}」不合规：必须小写字母开头、只含小写字母/数字/连字符、≤32 字符，且不能是 lead；省略 name 则由宿主自动命名。`,
+          );
+        }
+      }
+
       if (args.lane) {
         if (!existsSync(config.boardPy)) {
           throw new Error(`lane 认领失败：找不到 board.py（${config.boardPy}）`);
@@ -1398,19 +1410,33 @@ ${budgetLine(challenge, remainingMs)}
 
       notePending(challenge);
       armWatch(cwd, challenge);
-      const activation = await subagents.startActivation({
-        provider: "spawn",
-        label: args.name || "muteki-worker",
-        ...(args.name ? { name: args.name } : {}),
-        prompt: [{ type: "text", text: args.prompt + "\n\n## 预算（软收敛，硬闸仍会拦）\n" + budgetLine(challenge) + lessonsBlock(cwd, challenge) }],
-        parent,
-        signal: exec.signal,
-        delivery: "parent",
-        ...(args.cwd ? { cwd: args.cwd } : {}),
-        ...(Object.keys(agentOptionsFor(args)).length
-          ? { agentOptions: agentOptionsFor(args) }
-          : {}),
-      });
+      let activation;
+      try {
+        activation = await subagents.startActivation({
+          provider: "spawn",
+          label: args.name || "muteki-worker",
+          ...(args.name ? { name: args.name } : {}),
+          prompt: [{ type: "text", text: args.prompt + "\n\n## 预算（软收敛，硬闸仍会拦）\n" + budgetLine(challenge) + lessonsBlock(cwd, challenge) }],
+          parent,
+          signal: exec.signal,
+          delivery: "parent",
+          ...(args.cwd ? { cwd: args.cwd } : {}),
+          ...(Object.keys(agentOptionsFor(args)).length
+            ? { agentOptions: agentOptionsFor(args) }
+            : {}),
+        });
+      } catch (err) {
+        // 起子代理失败（含宿主拒绝重名）：把刚认领的 lane 释放回去，别留孤儿认领挡住别的代理。
+        // release 要带认领时的 owner（否则默认 anon，与 parent.id 不匹配会拒放）。
+        if (args.lane) {
+          try {
+            runBoard(["release", args.lane, "--owner", parent.id], cwd);
+          } catch {
+            /* 释放失败不掩盖原始错误 */
+          }
+        }
+        throw err;
+      }
 
       noteWorker(activation.childId, challenge);
       trackWorker(activation, parent, challenge, cwd);

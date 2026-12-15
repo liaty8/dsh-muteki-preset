@@ -29,7 +29,21 @@ async function withServer(options, fn) {
   copyFileSync(SERVER_SRC, join(root, "server.mjs"));
   const mod = await import(pathToFileURL(join(root, "server.mjs")).href);
   const routes = new Map();
-  const ctx = options?.noWeb ? {} : { webServer: { register: (r) => routes.set(r.path, r) } };
+  const effectDisposers = [];
+  // 宿主 0.3：register 返回 disposer、重复路径抛错；effect 托管 disposer。
+  const makeWeb = () => ({
+    register: (r) => {
+      if (options?.throwFor?.(r.path)) throw new Error(`duplicate route ${r.path}`);
+      routes.set(r.path, r);
+      return () => routes.delete(r.path);
+    },
+  });
+  const ctx = options?.noWeb ? {} : { webServer: makeWeb() };
+  ctx.effect = (fn) => {
+    const dispose = fn();
+    effectDisposers.push(dispose);
+    return () => dispose?.();
+  };
   if (options?.connection) ctx.connection = options.connection;
   let pendingInject = null;
   ctx.inject = (_deps, fn) => {
@@ -39,7 +53,7 @@ async function withServer(options, fn) {
   mod.apply(ctx, { enabled: true, storageDir, ...(options?.config || {}) });
   if (options?.lateWeb) {
     // 模拟 web 平面服务晚于插件 apply 才就绪
-    ctx.webServer = { register: (r) => routes.set(r.path, r) };
+    ctx.webServer = makeWeb();
     pendingInject(ctx);
   }
   const call = async (path, method = "GET", body) => {
@@ -51,7 +65,7 @@ async function withServer(options, fn) {
     return { status: res.statusCode, json: JSON.parse(res.body) };
   };
   try {
-    await fn({ call, storageDir, routes, mod });
+    await fn({ call, storageDir, routes, mod, effectDisposers });
   } finally {
     try { unlinkSync(join(root, "node_modules")); } catch { /* junction */ }
     rmSync(root, { recursive: true, force: true });
@@ -330,5 +344,47 @@ test("workbench: Host 非回环时同源也不放行（DNS rebinding 防护）",
     assert.equal(evil.statusCode, 403, "rebinding 的同源必须被拒");
     const ok = await rawCall(s, "/api/muteki/flags", "GET", undefined, { origin: "http://127.0.0.1:41537", host: "127.0.0.1:41537" });
     assert.equal(ok.statusCode, 200, "真回环同源照常放行");
+  });
+});
+
+
+test("workbench: 路由声明 auth=anonymous（宿主 0.3 缺省 required 会拒掉无 cookie 的自家 UI）", { skip: SKIP_REASON }, async () => {
+  await withServer({}, async (s) => {
+    for (const path of ["/api/muteki/settings", "/api/muteki/ledger", "/api/muteki/flags", "/api/muteki/flags/delete", "/api/muteki/flags/clear"]) {
+      assert.equal(s.routes.get(path)?.auth, "anonymous", path);
+    }
+  });
+});
+
+test("workbench: 跨域围栏适配 0.3 connection.admit（拒绝码 / 放行 / 抛错 fail closed）", { skip: SKIP_REASON }, async () => {
+  await withServer({ connection: { admit: () => ({ rejection: 401 }) } }, async (s) => {
+    const r = await rawCall(s, "/api/muteki/flags", "GET", undefined, CROSS);
+    assert.equal(r.statusCode, 401);
+  });
+  await withServer({ connection: { admit: () => ({ peer: { id: "p1" } }) } }, async (s) => {
+    const r = await rawCall(s, "/api/muteki/flags", "GET", undefined, CROSS);
+    assert.equal(r.statusCode, 200, "宿主认可（带 peer）则放行");
+  });
+  await withServer({ connection: { admit: () => { throw new Error("boom"); } } }, async (s) => {
+    const r = await rawCall(s, "/api/muteki/flags", "GET", undefined, CROSS);
+    assert.equal(r.statusCode, 403, "抛错=拒绝，不被宿主 catch 成 400");
+  });
+});
+
+test("workbench: 路由被占（register 抛错）只 warn，其余路由照常注册", { skip: SKIP_REASON }, async () => {
+  await withServer({ throwFor: (path) => path === "/api/muteki/flags" }, async (s) => {
+    assert.ok(!s.routes.has("/api/muteki/flags"));
+    const get = await s.call("/api/muteki/settings");
+    assert.equal(get.status, 200);
+    const ledger = await s.call("/api/muteki/ledger");
+    assert.equal(ledger.status, 200);
+  });
+});
+
+test("workbench: effect 托管 disposer——撤销后路由清空（web 平面重注入不撞重复注册）", { skip: SKIP_REASON }, async () => {
+  await withServer({}, async (s) => {
+    assert.equal(s.routes.size, 5);
+    for (const dispose of s.effectDisposers) dispose?.();
+    assert.equal(s.routes.size, 0);
   });
 });

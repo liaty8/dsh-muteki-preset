@@ -141,6 +141,7 @@ export async function createHarness(options = {}) {
 
   const subagents = {
     async startActivation(opts) {
+      if (options.startError) throw new Error(options.startError);
       const childId = `child-${activations.length + 1}`;
       const name = opts.name || opts.label || "worker";
       const cwd = opts.cwd || ws;

@@ -8,8 +8,10 @@
  * 覆盖层文件与 orchestrator 共用 storageDir：优先 config.storageDir，
  * 其次 ~/.dsh-muteki/config.json 的 storage_dir，最后默认 artifacts 目录。
  *
- * 安全：每个路由 handler 先走 connection.requestRejection(req)（Host/Origin
- * 围栏 + 浏览器登录态），被拒返回 401/403 且不触达读写；inject 声明 connection。
+ * 安全：路由声明 `auth: "anonymous"`（宿主 0.3 缺省是 "required"，要登录态 peer 才放行；
+ * 桌面端转发请求虽带会话头，但本机工具/curl 没有，缺省策略会把它们也拒掉）。来源信任由宿主
+ * 按 Host/Origin 判定（回环/受信 Host、同 authority Origin、非 cross-site），跨域请求再过本插件
+ * 围栏（0.3 用 connection.admit()，旧宿主用 requestRejection()），被拒返回 401/403 且不触达读写。
  */
 import z from "@deepseek-ai/schemastery";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -108,18 +110,43 @@ export function apply(ctx, config) {
   ctx.inject(["webServer"], (webCtx) => {
     const webServer = webCtx.webServer;
     if (!webServer?.register) return; // 无 web 平面（headless）时静默不注册
-    const seen = new Set();
+    // 宿主 0.3：register 返回 disposer，重复注册同路径会**抛错**。用 effect 托管
+    // disposer——web 平面重注入时先撤旧路由再注册；路径被别的插件占用也只 warn，
+    // 不让一条路由把整组注册带崩（旧宿主没有 effect 时退化为直接注册）。
+    const disposers = [];
+    const registerSafe = (routeDef) => {
+      try {
+        disposers.push(webServer.register(routeDef));
+      } catch (err) {
+        ctx.logger?.warn?.(
+          "muteki-workbench: 注册路由 %s 失败：%s",
+          routeDef.path,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    };
+    webCtx.effect?.(() => () => {
+      for (const dispose of disposers.splice(0)) {
+        try {
+          dispose?.();
+        } catch {
+          /* 已失效 */
+        }
+      }
+    });
     function route(path, handler) {
-      if (seen.has(path)) return;
-      seen.add(path);
-      webServer.register({
+      registerSafe({
         kind: "exact",
         path,
+        // 宿主 0.3 起每条路由有 auth 策略，缺省 "required"（要登录态 peer）：desktop
+        // webview 没有浏览器 cookie，会把自家 UI 也 401/403 掉（实机）。声明 "anonymous"
+        // 后由宿主按来源信任放行（Host 回环/受信 + 同 authority Origin + 非 cross-site），
+        // 跨站与 DNS rebinding 仍被宿主 403；旧宿主忽略此字段，行为不变。
+        auth: "anonymous",
         handler: async (req, res) => {
           // 安全围栏：挡的是「浏览器里别的网页」跨站调用（它们必带跨域 Origin）。
           // 工作台自身 UI 与本机工具（同源 / dsh-app / 无 Origin）放行——desktop webview
-          // 没有浏览器登录态 cookie，若一律走 requestRejection 会把自家 UI 也 401 掉
-          // （实机「保存不了」的根因）。跨域请求才问 connection，问不到就直接 403。
+          // 没有浏览器登录态 cookie。跨域请求才问 connection，问不到就直接 403。
           const origin = req.headers?.origin || "";
           const host = req.headers?.host || "";
           // 同源放行还要求 Host 是回环地址：否则 DNS rebinding（evil.com 解析到
@@ -129,19 +156,34 @@ export function apply(ctx, config) {
           const local =
             !origin || origin.startsWith("dsh-app:") || (loopback && origin.endsWith("://" + host));
           if (!local) {
-            // 实机抓出：宿主 connection 围栏对跨域未登录请求会**抛异常**，逃到宿主
-            // webserver 的 catch 被统一答 400（语义混淆）。fail closed：抛错=视为拒绝，
-            // 状态码由本插件规范化 401/403，拒绝与不触达读写不变。
-            let rejection;
+            // 跨域再问宿主 connection：0.3 是 admit()（返回值带 rejection 即拒绝，
+            // 否则带 peer 放行）；旧宿主是 requestRejection()（返回拒绝码，undefined=放行）；
+            // 两者都没有或抛异常 = 拒绝（fail closed，抛错曾被宿主 catch 成 400）。
+            let deny = true;
+            let code = 403;
             try {
               const connection = Reflect.get(ctx, "connection");
-              rejection = connection?.requestRejection?.(req);
+              if (typeof connection?.admit === "function") {
+                const verdict = connection.admit(req);
+                if (verdict && typeof verdict === "object" && "rejection" in verdict) {
+                  code = verdict.rejection === 401 ? 401 : 403;
+                } else {
+                  deny = false;
+                }
+              } else if (typeof connection?.requestRejection === "function") {
+                const rejection = connection.requestRejection(req);
+                if (rejection === undefined) deny = false;
+                else code = rejection === 401 ? 401 : 403;
+              }
             } catch {
-              rejection = 403;
+              deny = true;
+              code = 403;
             }
-            res.statusCode = rejection === 401 ? 401 : 403;
-            res.end();
-            return;
+            if (deny) {
+              res.statusCode = code;
+              res.end();
+              return;
+            }
           }
           res.setHeader("content-type", "application/json");
           try {

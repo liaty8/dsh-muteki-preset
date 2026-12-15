@@ -1600,3 +1600,36 @@ test("首解 advice 不引用不存在的 muteki_submit 工具", { skip: SKIP_RE
     },
   );
 });
+
+// ── 宿主 0.3 兼容：子代理 name 命名规则 + 起子代理失败时释放 lane ───────────────
+
+test("dispatch: name 不合规在认领 lane 之前报错（不留孤儿认领）", { skip: SKIP_REASON }, async () => {
+  await withHarness({ worker: async () => {} }, async (h) => {
+    h.board(["use", "t-name-guard"]);
+    for (const bad of ["Worker_1", "1abc", "lead", "a".repeat(33), "有中文"]) {
+      await assert.rejects(
+        () => h.call("muteki_dispatch", { prompt: "步骤：背景+证据+边界", name: bad, lane: "target-1" }),
+        /不合规/,
+        `name=${bad} 应在认领前被拒`,
+      );
+    }
+    const lanes = h.board(["lanes"]).stdout;
+    assert.ok(!lanes.includes("target-1"), "不合规 name 不应留下 lane 认领");
+    const ok = await h.call("muteki_dispatch", { prompt: "步骤：背景+证据+边界", name: "worker-1", lane: "target-1" });
+    assert.equal(ok.kind, "activation");
+  });
+});
+
+test("dispatch: startActivation 失败时释放已认领的 lane", { skip: SKIP_REASON }, async () => {
+  await withHarness({ startError: "DUPLICATE_AGENT_NAME", worker: async () => {} }, async (h) => {
+    h.board(["use", "t-lane-rollback"]);
+    await assert.rejects(
+      () => h.call("muteki_dispatch", { prompt: "步骤：背景+证据+边界", name: "worker-1", lane: "target-2" }),
+      /DUPLICATE_AGENT_NAME/,
+    );
+    const lanes = h.board(["lanes"]).stdout;
+    assert.ok(!lanes.includes("target-2"), "起子代理失败后 lane 应被释放");
+    const reclaim = h.board(["claim", "target-2", "--owner", "other-agent"]);
+    assert.equal(reclaim.returncode ?? reclaim.status, 0, "别的代理应能重新认领");
+  });
+});

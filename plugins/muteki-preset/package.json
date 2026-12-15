@@ -24,13 +24,13 @@
   },
   "peerDependencies": {
     "@deepseek-ai/schemastery": "^3.18.2",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.3 <0.2.3-0",
-    "@deepseek-ai/dsh-agent-preset": ">=0.2.2-rc.3 <0.2.3-0",
-    "@deepseek-ai/dsh-persona": ">=0.2.2-rc.3 <0.2.3-0",
-    "@deepseek-ai/dsh-skill-filesystem": ">=0.2.2-rc.3 <0.2.3-0",
-    "@deepseek-ai/dsh-tool-subagent": ">=0.2.2-rc.3 <0.2.3-0",
-    "@deepseek-ai/dsh-workflow-ptc": ">=0.2.2-rc.3 <0.2.3-0",
-    "@deepseek-ai/dsh-tool-ralph": ">=0.2.2-rc.3 <0.2.3-0"
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0",
+    "@deepseek-ai/dsh-agent-preset": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0",
+    "@deepseek-ai/dsh-persona": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0",
+    "@deepseek-ai/dsh-skill-filesystem": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-subagent": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0",
+    "@deepseek-ai/dsh-workflow-ptc": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-ralph": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0"
   },
   "keywords": [
     "dsh",
@@ -39,5 +39,8 @@
     "ctf",
     "preset",
     "orchestrator"
-  ]
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0"
+  }
 }
