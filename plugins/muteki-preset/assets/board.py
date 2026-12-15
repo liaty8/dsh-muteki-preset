@@ -39,9 +39,12 @@ flags 是折叠出来的视图；只有真实工具输出支持的结论才应�
     python board.py review resolve 1
     python board.py artifact list [--limit N] / artifact show <id>
     python board.py search "<关键词>" [--all]
-    python board.py read f3 / d2 / g1 / r1 / t2 / a1x2y3-8f2a
+    python board.py read f3 / d2 / g1 / r1 / t2 / a2x2y3-8f2a / w1
     python board.py stats [--all]
     python board.py report [--json] [--challenge web-8080] [--all]
+    python board.py writeup add "<小标题>" "<人话说明>" --image <截图路径> [--url <URL>]
+    python board.py writeup list / show w1 / del w1
+    python board.py writeup build [--title T] [--intro "..."] [--out path]   # 拼成 writeup-<题>.md（带图）
 
 数据库默认在工作目录的 .muteki-board/board.db，可用 MUTEKI_BOARD_DB 覆盖；
 当前题可用 MUTEKI_CHALLENGE 覆盖（优先于 meta 里的值）。
@@ -54,6 +57,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shutil
 import sqlite3
 import sys
 import time
@@ -144,6 +149,15 @@ CREATE TABLE IF NOT EXISTS edges (
     note       TEXT,
     created_at TEXT NOT NULL,
     UNIQUE(challenge, src, dst, kind)
+);
+CREATE TABLE IF NOT EXISTS writeup_steps (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    challenge  TEXT NOT NULL DEFAULT 'default',
+    title      TEXT NOT NULL,
+    body       TEXT,
+    url        TEXT,
+    images     TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
 );
 """
 
@@ -1240,6 +1254,8 @@ def cmd_read(args: argparse.Namespace) -> int:
         row = conn.execute("SELECT * FROM reviews WHERE id = ? AND challenge = ?", (int(number), ch)).fetchone()
     elif prefix == "t":
         row = conn.execute("SELECT * FROM tasks WHERE id = ? AND challenge = ?", (int(number), ch)).fetchone()
+    elif prefix == "w":
+        row = conn.execute("SELECT * FROM writeup_steps WHERE id = ? AND challenge = ?", (int(number), ch)).fetchone()
     else:
         print(f"未知前缀：{prefix}", file=sys.stderr)
         return 2
@@ -1608,6 +1624,295 @@ def cmd_lessons(args: argparse.Namespace) -> int:
             return 2
         print(f"\n（已写 {path}；下次派单自动注入）")
     return 0
+
+
+# ── Writeup 时间线（做题时边做边录：关键步骤 + 截图 → 带图 writeup-<题>.md）─────────
+
+def _board_dir(conn) -> str:
+    db = conn.execute("PRAGMA database_list").fetchone()[2]
+    return os.path.dirname(db)
+
+
+def _writeup_dirname(ch: str) -> str:
+    return f"writeup-{_safe_name(ch)}"
+
+
+def _writeup_dir(conn, ch: str) -> str:
+    return os.path.join(_board_dir(conn), _writeup_dirname(ch))
+
+
+def _writeup_md_path(conn, ch: str) -> str:
+    return os.path.join(_board_dir(conn), f"{_writeup_dirname(ch)}.md")
+
+
+_IMG_MAGIC = (
+    (b"\x89PNG\r\n\x1a\n", "png"),
+    (b"\xff\xd8\xff", "jpg"),
+    (b"GIF87a", "gif"),
+    (b"GIF89a", "gif"),
+)
+
+
+def _sniff_image(path: Path) -> str | None:
+    """按文件头识别图片类型（CUA 附件文件没有扩展名），不是图片返回 None。"""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(12)
+    except OSError:
+        return None
+    for magic, ext in _IMG_MAGIC:
+        if head[: len(magic)] == magic:
+            return ext
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def _slug(title: str) -> str:
+    """标题 → 文件名片段：只留字母数字（含中文）/下划线/点/连字符，其它折叠成 -，限 24 字。"""
+    s = re.sub(r"[^\w.-]+", "-", str(title or ""), flags=re.UNICODE)
+    s = re.sub(r"-{2,}", "-", s).replace("..", "_").strip(".-_")
+    return s[:24].rstrip(".-_") or "shot"
+
+
+def _parse_wid(raw: str) -> int | None:
+    text = str(raw or "").strip()
+    if text[:1].lower() == "w":
+        text = text[1:]
+    return int(text) if text.isdigit() else None
+
+
+def cmd_writeup(args: argparse.Namespace) -> int:
+    """写题时间线：worker 边做边记关键步骤+截图；build 按顺序拼成带图的 writeup-<题>.md。
+
+    截图必须是真实存在的图片文件（按文件头识别 PNG/JPEG/WebP/GIF），复制进
+    .muteki-board/writeup-<题>/img/ 并改名 w<id>-<slug>.<ext>；build 时图片链接相对
+    输出 md 所在目录，Flag 段自动带出本题非 rejected 的 flag。
+    """
+    action = getattr(args, "writeup_action", None) or "list"
+    conn = connect()
+    ch = str(getattr(args, "challenge", None) or current_challenge(conn)).strip() or current_challenge(conn)
+
+    if action == "add":
+        title = str(args.title or "").strip()
+        if not title:
+            print("writeup 标题不能为空", file=sys.stderr)
+            return 2
+        body = str(args.body or "").strip()
+        url = str(getattr(args, "url", "") or "").strip()
+        raw_images = [str(x).strip() for x in (getattr(args, "image", None) or []) if str(x).strip()]
+        prepared: list[tuple[Path, str]] = []
+        seen: set[str] = set()
+        for src in raw_images:
+            p = Path(src).expanduser()
+            if not p.is_file():
+                print(f"截图文件不存在：{src}（不登记，避免假图）", file=sys.stderr)
+                return 2
+            ext = _sniff_image(p)
+            if not ext:
+                print(f"不是可识别的图片（PNG/JPEG/WebP/GIF）：{src}", file=sys.stderr)
+                return 2
+            rp = p.resolve()
+            key = str(rp).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            prepared.append((rp, ext))
+
+        cur = conn.execute(
+            "INSERT INTO writeup_steps (challenge, title, body, url, images, created_at) "
+            "VALUES (?, ?, ?, ?, '[]', ?)",
+            (ch, title, body, url, now()),
+        )
+        sid = cur.lastrowid
+        img_dir = Path(_writeup_dir(conn, ch)) / "img"
+        img_root = img_dir.resolve()
+        slug = _slug(title)
+        rels: list[str] = []
+        copied: list[Path] = []
+        try:
+            for i, (srcp, ext) in enumerate(prepared):
+                suffix = f"-{i + 1}" if len(prepared) > 1 else ""
+                name = f"w{sid}-{slug}{suffix}.{ext}"
+                dest = (img_root / name).resolve()
+                rels.append(f"{_writeup_dirname(ch)}/img/{name}")
+                if dest == srcp:
+                    continue
+                img_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(srcp, dest)
+                copied.append(dest)
+            conn.execute(
+                "UPDATE writeup_steps SET images=? WHERE id=?",
+                (json.dumps(rels, ensure_ascii=False), sid),
+            )
+            record(conn, "writeup_step", {"challenge": ch, "id": sid, "title": title, "images": len(rels)})
+            conn.commit()
+        except OSError as exc:
+            conn.rollback()
+            for item in copied:
+                try:
+                    item.unlink()
+                except OSError:
+                    pass
+            print(f"writeup 截图保存失败：{exc}", file=sys.stderr)
+            return 2
+
+        # 截图源若是 worker 存在黑板目录里的临时文件（如 ego_screenshot 落图），复制完就清掉，别堆垃圾。
+        board_root = Path(_board_dir(conn)).resolve()
+        for srcp, _ext in prepared:
+            try:
+                if board_root in srcp.parents and img_root not in srcp.parents:
+                    srcp.unlink()
+            except OSError:
+                pass
+
+        print(f"w{sid} 已记录：{title}（图 {len(rels)} 张）")
+        for rel in rels:
+            print(f"  图: {rel}")
+        print(f"  收尾拼题解：board.py writeup build → {_writeup_md_path(conn, ch)}")
+        return 0
+
+    if action == "list":
+        if getattr(args, "all", False):
+            rows = conn.execute("SELECT * FROM writeup_steps ORDER BY id").fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM writeup_steps WHERE challenge=? ORDER BY id", (ch,)
+            ).fetchall()
+        print(f"# writeup 步骤（题 {ch}，{len(rows)} 条）")
+        for r in rows:
+            try:
+                n_img = len(json.loads(r["images"] or "[]"))
+            except Exception:
+                n_img = 0
+            extra = f"图{n_img}" if n_img else "无图"
+            url = f"  {r['url']}" if r["url"] else ""
+            print(f"- w{r['id']}  {r['created_at']}  [{extra}] {short(r['title'], 60)}{url}")
+        if not rows:
+            print('（空：做题时用 board.py writeup add "<小标题>" "<说明>" --image <截图> 记录）')
+        return 0
+
+    if action == "show":
+        sid = _parse_wid(args.id)
+        if sid is None:
+            print(f"无法解析 writeup id：{args.id}", file=sys.stderr)
+            return 2
+        row = conn.execute(
+            "SELECT * FROM writeup_steps WHERE id=? AND challenge=?", (sid, ch)
+        ).fetchone()
+        if row is None:
+            print(f"没有 {args.id}")
+            return 1
+        print(f"w{row['id']} · {row['title']} · {row['created_at']} · 题 {row['challenge']}")
+        if row["url"]:
+            print(f"url: {row['url']}")
+        if row["body"]:
+            print(row["body"])
+        for rel in json.loads(row["images"] or "[]"):
+            print(f"![{row['title']}]({rel})")
+        return 0
+
+    if action == "del":
+        sid = _parse_wid(args.id)
+        if sid is None:
+            print(f"无法解析 writeup id：{args.id}", file=sys.stderr)
+            return 2
+        row = conn.execute(
+            "SELECT * FROM writeup_steps WHERE id=? AND challenge=?", (sid, ch)
+        ).fetchone()
+        if row is None:
+            print(f"没有 {args.id}")
+            return 1
+        wu_root = Path(_writeup_dir(conn, ch)).resolve()
+        removed = 0
+        for rel in json.loads(row["images"] or "[]"):
+            try:
+                target = (Path(_board_dir(conn)) / str(rel)).resolve()
+                # 只删 writeup 目录里的图，防脏数据把删除打到别处
+                if wu_root in target.parents and target.is_file():
+                    target.unlink()
+                    removed += 1
+            except OSError:
+                pass
+        conn.execute("DELETE FROM writeup_steps WHERE id=? AND challenge=?", (sid, ch))
+        record(conn, "writeup_deleted", {"challenge": ch, "id": sid, "title": row["title"]})
+        conn.commit()
+        print(f"已删除 w{sid}（{row['title']}），连同 {removed} 张图")
+        return 0
+
+    if action == "build":
+        rows = conn.execute(
+            "SELECT * FROM writeup_steps WHERE challenge=? ORDER BY id", (ch,)
+        ).fetchall()
+        if not rows:
+            print(
+                f"题 {ch} 还没有 writeup 步骤：做题时用 board.py writeup add 记录"
+                "（或用 --challenge 指定别的题）",
+                file=sys.stderr,
+            )
+            return 1
+        out = (
+            Path(args.out).expanduser().resolve()
+            if getattr(args, "out", "")
+            else Path(_writeup_md_path(conn, ch)).resolve()
+        )
+        title = str(getattr(args, "title", "") or "").strip() or f"{ch} Writeup"
+        lines = [f"# {title}", ""]
+        intro = str(getattr(args, "intro", "") or "").strip()
+        if intro:
+            lines += [intro, ""]
+        total_img = 0
+        missing: list[str] = []
+        board_root = Path(_board_dir(conn)).resolve()
+        for idx, r in enumerate(rows, 1):
+            lines += [f"## {idx}. {r['title']}", ""]
+            if r["url"]:
+                lines += [f"`{r['url']}`", ""]
+            body = str(r["body"] or "").strip()
+            if body:
+                lines += [body, ""]
+            try:
+                imgs = json.loads(r["images"] or "[]")
+            except Exception:
+                imgs = []
+            if not isinstance(imgs, list):
+                imgs = []
+            alt_title = str(r["title"]).replace("[", "(").replace("]", ")")
+            for j, rel in enumerate(imgs):
+                img_abs = (board_root / str(rel)).resolve()
+                if not img_abs.is_file():
+                    missing.append(str(rel))
+                try:
+                    link = Path(os.path.relpath(str(img_abs), str(out.parent))).as_posix()
+                except ValueError:
+                    link = img_abs.as_posix()
+                alt = alt_title if len(imgs) == 1 else f"{alt_title}（{j + 1}/{len(imgs)}）"
+                lines.append(f"![{alt}]({link})")
+                total_img += 1
+            if imgs:
+                lines.append("")
+        flags = conn.execute(
+            "SELECT value FROM flags WHERE challenge=? AND status != 'rejected' ORDER BY id", (ch,)
+        ).fetchall()
+        if flags:
+            lines += ["## Flag", "", "```", *[str(f["value"]) for f in flags], "```", ""]
+        md = "\n".join(lines).rstrip() + "\n"
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(md, encoding="utf-8")
+        except OSError as exc:
+            print(f"写 writeup 失败（{out}）：{exc}", file=sys.stderr)
+            return 2
+        print(f"已写 {out}（{len(rows)} 步，{total_img} 张图）")
+        if missing:
+            print(
+                f"（提示：{len(missing)} 张截图文件不存在：{', '.join(missing[:3])}）",
+                file=sys.stderr,
+            )
+        return 0
+
+    print(f"未知 writeup 子命令：{action}", file=sys.stderr)
+    return 2
 
 
 def cmd_adopt(args: argparse.Namespace) -> int:
@@ -2145,6 +2450,31 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--challenge", default=None, help="指定题名，省略则用当前题")
     p.add_argument("--all", action="store_true", help="跨全部题")
     p.set_defaults(func=cmd_report)
+
+    p = sub.add_parser("writeup", help="写题时间线：关键步骤+截图 → 带图 writeup-<题>.md（add/list/show/del/build）")
+    wsub = p.add_subparsers(dest="writeup_action")
+    q = wsub.add_parser("add", help="记录一个步骤（截图复制进 writeup-<题>/img/；图片必须真实存在）")
+    q.add_argument("title", help="小标题（渲染成 ## N. 标题）")
+    q.add_argument("body", nargs="?", default="", help="人话说明：用了什么方法、URL/输入填了什么、看到什么")
+    q.add_argument("--image", action="append", default=[], help="截图文件路径（可重复；PNG/JPEG/WebP/GIF，CUA 附件无扩展名也能识别）")
+    q.add_argument("--url", default="", help="这一步涉及的页面 URL")
+    q.add_argument("--challenge", default=None, help="指定题名，省略则用当前题")
+    q.set_defaults(func=cmd_writeup)
+    q = wsub.add_parser("list", help="列出 writeup 步骤")
+    q.add_argument("--all", action="store_true", help="跨全部题")
+    q.set_defaults(func=cmd_writeup)
+    q = wsub.add_parser("show", help="查看一条步骤")
+    q.add_argument("id", help="步骤 id，如 w3 或 3")
+    q.set_defaults(func=cmd_writeup)
+    q = wsub.add_parser("del", help="删除一条写错的步骤（连同它的截图）")
+    q.add_argument("id")
+    q.set_defaults(func=cmd_writeup)
+    q = wsub.add_parser("build", help="按顺序拼成带图的 writeup-<题>.md（默认写在黑板目录）")
+    q.add_argument("--title", default="", help="一级标题，默认「<题> Writeup」")
+    q.add_argument("--intro", default="", help="开头导语（一段话）")
+    q.add_argument("--out", default="", help="输出路径，默认 .muteki-board/writeup-<题>.md")
+    q.add_argument("--challenge", default=None, help="指定题名，省略则用当前题")
+    q.set_defaults(func=cmd_writeup)
     return parser
 
 

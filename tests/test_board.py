@@ -1249,5 +1249,134 @@ class TestFlagEvidenceBackfill(BoardCase):
         self.assertIn("未重复记录", out)
 
 
+class TestWriteup(BoardCase):
+    """写题时间线：步骤+截图复制归档、真实图片校验、按题隔离、build 拼带图题解。"""
+
+    PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+
+    def _png(self, rel: str) -> Path:
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(self.PNG)
+        return p
+
+    def test_add_list_show_build_roundtrip(self) -> None:
+        self.board("use", "t-wu")
+        shot = self._png("shots/login.png")
+        out = self.board(
+            "writeup", "add", "打开登录页", "访问 http://1.2.3.4:8080/ 看到登录框。",
+            "--image", str(shot), "--url", "http://1.2.3.4:8080/",
+        ).stdout
+        self.assertIn("w1 已记录", out)
+        img_dir = self.db.parent / "writeup-t-wu" / "img"
+        files = sorted(p.name for p in img_dir.iterdir())
+        self.assertEqual(files, ["w1-打开登录页.png"])
+        self.assertEqual((img_dir / files[0]).read_bytes(), self.PNG)
+
+        lst = self.board("writeup", "list").stdout
+        self.assertIn("w1", lst)
+        self.assertIn("图1", lst)
+        self.assertIn("打开登录页", lst)
+
+        show = self.board("writeup", "show", "w1").stdout
+        self.assertIn("访问 http://1.2.3.4:8080/", show)
+        rd = self.board("read", "w1").stdout
+        self.assertIn("writeup-t-wu/img/w1-打开登录页.png", rd)
+
+        self.board("flag", "flag{wu}", "--source", "resp")
+        self.board("writeup", "build", "--intro", "某赛 web 题记录")
+        md_path = self.db.parent / "writeup-t-wu.md"
+        self.assertTrue(md_path.exists())
+        md = md_path.read_text(encoding="utf-8")
+        self.assertTrue(md.startswith("# t-wu Writeup\n"))
+        self.assertIn("某赛 web 题记录", md)
+        self.assertIn("## 1. 打开登录页", md)
+        self.assertIn("`http://1.2.3.4:8080/`", md)
+        self.assertIn("![打开登录页](writeup-t-wu/img/w1-打开登录页.png)", md)
+        self.assertIn("## Flag", md)
+        self.assertIn("flag{wu}", md)
+        # 图片链接相对 md 所在目录可解析到真实文件
+        link = md.split("![打开登录页](", 1)[1].split(")", 1)[0]
+        self.assertTrue((md_path.parent / link).is_file())
+
+    def test_image_validation_rejects_missing_and_non_image(self) -> None:
+        self.board("use", "t-wu-val")
+        self.board("writeup", "add", "没图", "只有文字")
+        self.board("writeup", "add", "假图", "文字", "--image", "nope.png", expect=2)
+        bad = self.root / "not-image.png"
+        bad.write_text("plain text", encoding="utf-8")
+        self.board("writeup", "add", "坏图", "文字", "--image", str(bad), expect=2)
+        rows = self.query("SELECT title FROM writeup_steps ORDER BY id")
+        self.assertEqual([r[0] for r in rows], ["没图"])
+        self.board("writeup", "build")
+        md_text = (self.db.parent / "writeup-t-wu-val.md").read_text(encoding="utf-8")
+        self.assertNotIn("![", md_text)  # 无图步骤也能 build（纯文字）
+
+    def test_sniffs_extension_and_multi_image(self) -> None:
+        self.board("use", "t-wu-sniff")
+        jpg = self.root / "blob-no-ext"
+        jpg.write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 16)
+        webp = self.root / "pic.bin"
+        webp.write_bytes(b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"\x00" * 8)
+        out = self.board(
+            "writeup", "add", "两张图", "正文",
+            "--image", str(jpg), "--image", str(webp),
+        ).stdout
+        self.assertIn("图 2 张", out)
+        img_dir = self.db.parent / "writeup-t-wu-sniff" / "img"
+        self.assertEqual(
+            sorted(p.name for p in img_dir.iterdir()),
+            ["w1-两张图-1.jpg", "w1-两张图-2.webp"],
+        )
+
+    def test_challenge_isolation_and_safe_name(self) -> None:
+        self.board("use", "t-wu-a")
+        self.board("writeup", "add", "A步", "A 的正文")
+        self.board("use", "t-wu-b")
+        self.assertIn("（空", self.board("writeup", "list").stdout)
+        self.board("writeup", "add", "B步", "B 的正文")
+        self.board("writeup", "build")
+        md_b = (self.db.parent / "writeup-t-wu-b.md").read_text(encoding="utf-8")
+        self.assertIn("B 的正文", md_b)
+        self.assertNotIn("A 的正文", md_b)
+
+        # 题名含路径分隔符/上跳：目录与 md 都留在黑板目录里，不逃逸
+        self.board("use", "../../../escW")
+        self.board("writeup", "add", "逃逸?", "仍应在黑板目录内")
+        self.board("writeup", "build")
+        self.assertFalse((self.root / "escW.md").exists())
+        inside = list(self.db.parent.glob("writeup-*.md"))
+        self.assertTrue(any("escW" in p.name for p in inside))
+
+    def test_del_removes_step_and_image_and_scratch_cleanup(self) -> None:
+        self.board("use", "t-wu-del")
+        scratch = self.db.parent / "ego-1.png"  # worker 存在黑板目录里的临时截图
+        scratch.parent.mkdir(parents=True, exist_ok=True)
+        scratch.write_bytes(self.PNG)
+        self.board("writeup", "add", "第一步", "正文", "--image", str(scratch))
+        self.assertFalse(scratch.exists(), "黑板目录里的临时截图复制完应被清掉")
+        img = self.db.parent / "writeup-t-wu-del" / "img" / "w1-第一步.png"
+        self.assertTrue(img.is_file())
+        self.board("writeup", "add", "第二步", "第二段")
+        out = self.board("writeup", "del", "w1").stdout
+        self.assertIn("已删除 w1", out)
+        self.assertFalse(img.exists())
+        rows = self.query("SELECT id, title FROM writeup_steps ORDER BY id")
+        self.assertEqual([(r[0], r[1]) for r in rows], [(2, "第二步")])
+        self.board("writeup", "show", "w1", expect=1)
+
+    def test_build_custom_out_and_title_and_no_steps(self) -> None:
+        self.board("use", "t-wu-out")
+        self.board("writeup", "build", expect=1)  # 还没有步骤
+        shot = self._png("s.png")
+        self.board("writeup", "add", "步骤", "正文", "--image", str(shot))
+        out_md = self.root / "dist" / "final.md"
+        self.board("writeup", "build", "--title", "我的 Writeup", "--out", str(out_md))
+        md = out_md.read_text(encoding="utf-8")
+        self.assertTrue(md.startswith("# 我的 Writeup\n"))
+        link = md.split("![步骤](", 1)[1].split(")", 1)[0]
+        self.assertTrue((out_md.parent / link).is_file(), "换 --out 后图片链接应按相对路径重算")
+
+
 if __name__ == "__main__":
     unittest.main()

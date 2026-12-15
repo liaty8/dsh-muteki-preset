@@ -35,6 +35,10 @@
     删除 / 全部删除弹**工作台内居中确认模态**（`.mw-modal`：琥珀警告标 + 品红描边卡片 + 取消暗色 / 删除红粉渐变，
     不用系统白框；点遮罩或取消关闭），写明仅删留痕不动黑板；确认后播 280ms 滑出收起动画再调
     `/api/muteki/flags/delete` / `/api/muteki/flags/clear` 重写 `flags.jsonl`。
+- **Writeup 录制（可选，默认关）**：行为区开关 `writeup`（settings 白名单键，`true` 落盘、省略即收回）。
+  开启后 orchestrator 在每次派单的 worker 提示词里追加录制要求：关键节点用 DSH 电脑操控（`cua_run_code`）截窗口图，
+  不可用退回 ego 浏览器（`ego_screenshot`）或 chrome-use，用 `board.py writeup add` 把真实截图 + 人话说明记入时间线；
+  收尾 `board.py writeup build` 拼成带图 `writeup-<题>.md`（详见技能 `muteki-board` 的 Writeup 章节）。bulk 批量模式不追加。
 - **账本快照**：按题卡片显示派单次数 / DeepSeek 估算成本（¥/$）/ 剩余令牌 + 令牌条，5 秒轮询。
 
 ## 结构

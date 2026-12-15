@@ -388,3 +388,19 @@ test("workbench: effect 托管 disposer——撤销后路由清空（web 平面�
     assert.equal(s.routes.size, 0);
   });
 });
+
+test("workbench: settings 白名单含 writeup（开=true 落盘、字符串可 coerce、收回即删）", { skip: SKIP_REASON }, async () => {
+  await withServer({}, async (s) => {
+    const on = await s.call("/api/muteki/settings", "POST", { mode: "attended", writeup: true });
+    assert.equal(on.json.data.settings.writeup, true);
+    const get = await s.call("/api/muteki/settings");
+    assert.equal(get.json.data.settings.writeup, true);
+    const onDisk = JSON.parse(readFileSync(join(s.storageDir, "settings.json"), "utf8"));
+    assert.equal(onDisk.writeup, true);
+    const str = await s.call("/api/muteki/settings", "POST", { mode: "attended", writeup: "true" });
+    assert.equal(str.json.data.settings.writeup, true, "字符串 'true' 应 coerce 成布尔");
+    const off = await s.call("/api/muteki/settings", "POST", { mode: "attended" });
+    assert.equal(off.json.data.settings.writeup, undefined, "replace 语义：省略即收回");
+    assert.equal("writeup" in JSON.parse(readFileSync(join(s.storageDir, "settings.json"), "utf8")), false);
+  });
+});

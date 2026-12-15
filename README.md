@@ -25,6 +25,7 @@
 - 每条事实必须带**真实工具输出的证据 id**，没有证据只能记为 observation；
 - 事实/flag/死路之间可记**血缘边**（`link … --kind derived_from/proves/disproves`），`chain <id>` / `read` 吐攻击链，回答「这条 flag 是怎么推出来的」；
 - **尸检喂下次**：`report` / `lessons` 生成 `lessons-<题>.md`（死路/复核/flag/可复用结论），下次派单自动注入，不重复踩坑；
+- **写题模式（Writeup 录制）**：工作台开关一开，worker 边做边在关键节点截**真实截图**（DSH 电脑操控 `cua_run_code` 优先，退回 ego 浏览器 / chrome-use）并用 `writeup add` 记步骤，收尾 `writeup build` 拼成**像人写的**带图题解 `writeup-<题>.md`（不抓前端源码）；
 - 主控先把题目拆成**有界任务**，再用程序化工具派给全新上下文的子代理；
 - 自动循环派单、首解即停、其余子代理立刻中断；**连续多轮无进展也会停下来找人**，不空转烧额度；
 - 支持用**本地 Claude Code CLI** 跑跨引擎异构；
@@ -419,6 +420,7 @@ python scripts\selfcheck.py            # 可加 --profile desktop --dsh-home <�
 - **首解即报（可选开关，抢速度）**：行为区打开后，任一 worker 写出**过门槛**的 flag，工作台顶部横幅**立刻显示 flag 值**（2s 轮询 `flags.jsonl`），不用等主会话收束、不用手动点子代理；人主导模式同时把 flag 探测加密到 1s，并在 run 返回里提示主会话跳过 review、立即报 flag / 提交。默认关，比赛时再开。
   - **首解门槛（防假旗）**三档可切：带证据/已提交（默认）/ 只认平台确认 / 任何新旗（旧行为）。横幅每条带状态徽章（带证据 / 已提交 / 已确认 / 未验证 / 平台判错），被判错的灰显删除线、不计入「已解出」计数。
   - 每条 flag 右侧**固定位置**有复制 / 删除两个按钮：复制只复制 flag 值（不含时间）进剪贴板；删除 / 全部删除弹**工作台内居中确认模态**（琥珀警告标 + 取消暗色 / 删除红粉渐变，不用系统白框），确认后播滑出动画移除。flag 再长、侧栏再窄，按钮与时间都不被挤掉（长 flag 在左列自动换行）。删除只清工作台留痕 `flags.jsonl`，**不动黑板 flag**。
+- **Writeup 录制（可选开关，默认关）**：行为区打开后，每次派单的 worker 提示词自动追加录制要求——关键节点（入口页、输入/发送载荷、回显、拿到 flag）用 DSH 电脑操控 `cua_run_code` 截窗口图，不可用再退回 ego 浏览器 `ego_screenshot` / chrome-use，用 `board.py writeup add` 把真实截图 + 人话说明记入时间线；工具返回会提示主控收尾跑 `board.py writeup build` 拼成 `writeup-<题>.md`。批量模式共用题名，不追加。
 
 在 DSH 右侧栏中的实际样子（靶场批量 + 稳妥档）：
 
@@ -483,7 +485,21 @@ board.py search "关键词"
 board.py stats
 board.py report                  # 收束复盘（Markdown，可直接贴 writeup）
 board.py report --json           # 供插件/CI 消费
+board.py writeup add "打开登录页" "访问 http://… 看到登录框" --image shot.png --url "http://…"
+board.py writeup list            # 列出本题 writeup 步骤（w1/w2…）
+board.py writeup show w1         # 细读一条（read w1 也行）
+board.py writeup del w1          # 删掉写错的步骤（连同它的图）
+board.py writeup build --intro "一句话导语"   # 拼成 .muteki-board/writeup-<题>.md（带图）
 ```
+
+### 写题模式（Writeup 录制）
+
+工作台「Writeup 录制」开关（`settings.json` 的 `writeup: true`）打开后，编排器在每次派单的 worker 提示词里追加录制要求（`muteki_dispatch` 的自定义 prompt 也会带；bulk 批量模式共用题名，不追加）：
+
+1. **截图来源按优先级**：① DSH 电脑操控（`cua_run_code`，程序里 `cua.getApp → getWindows → getWindow → getScreenshot` 拿到 `shot.path` 与图片）→ ② 退回 **ego 浏览器**（`ego_navigate/ego_click/ego_fill` 操作，`ego_screenshot({path, inline:false})` 存图）→ ③ 再退回 chrome-use 的 `chrome_screenshot`；实在截不到就只记文字，不卡住做题。受委派子代理沿用根会话的应用授权，未授权会报 `APP_APPROVAL_UNAVAILABLE`——先让主控在自己会话里授权该应用，或退回 ②。
+2. **记一步**：`writeup add "<小标题>" "<人话说明>" --image <截图> [--url <URL>]`——`--image` 可重复；图片必须真实存在且是图片（PNG/JPEG/WebP/GIF 按文件头识别，CUA 附件无扩展名也收），复制进 `.muteki-board/writeup-<题>/img/w<id>-<slug>.<ext>`；黑板目录里的临时截图源文件复制后清掉。
+3. **像人写的题解**：按真实操作顺序，一步一个动作，标题就是这一步在干什么；写真实输入（URL、表单值、payload、命令、回显）；不贴整页 HTML / 源码 dump；不要「首先/其次/最后/综上所述」套话；每张截图前后一句图注。完整准则见技能 `muteki-board` 的 Writeup 章节。
+4. **收尾**：`writeup build [--title T] [--intro "…"] [--out 路径]` 按步骤顺序拼成 `.muteki-board/writeup-<题>.md`：每步 `## N. 标题` + 可选 URL 行 + 正文 + 图片（链接相对输出 md 所在目录），文末自动带出本题非 `rejected` 的 flag（`## Flag`）。可反复 build，手改输出会被下次覆盖。
 
 ---
 
@@ -555,6 +571,7 @@ dsh-muteki-preset/
 | `maxRunsPerChallenge` | 按 mode（300 / 100） | 整题累计派单总闸，不随小时重置 |
 | `maxCostUsdPerChallenge` | 按 mode（$50 / $15） | 整题累计成本总闸 |
 | `hardCancelOnFlag` | `true` | 出现本轮 flag 后中断同批子代理 |
+| `writeup` | `false` | 写题模式：派单提示词追加截图+步骤录制要求（优先 `cua_run_code`，退回 ego 浏览器 / chrome-use），收尾 `writeup build` 拼带图题解；工作台「Writeup 录制」开关写同名 settings 键 |
 | `claudeBin` | `claude` | Claude Code CLI 路径 |
 | `claudeConfigDir` | 空 | 独立配置目录（建议指向一个干净、无插件的 config） |
 | `enabled` | `true` | 总开关 |

@@ -1633,3 +1633,65 @@ test("dispatch: startActivation 失败时释放已认领的 lane", { skip: SKIP_
     assert.equal(reclaim.returncode ?? reclaim.status, 0, "别的代理应能重新认领");
   });
 });
+
+// ── Writeup 录制开关（工作台 writeup=true）──────────────────────────────────
+
+test("writeup 开关: 默认关闭不注入；settings.json writeup=true 时 worker/dispatch 提示词注入 + 返回提示", { skip: SKIP_REASON }, async () => {
+  await withHarness({ worker: async () => {} }, async (h) => {
+    h.board(["use", "t-wu-off"]);
+    h.seedTask("写一步");
+    const tick = await h.call("muteki_tick", { limit: 1 });
+    await h.activations[0].result;
+    assert.ok(!h.activations[0].opts.prompt[0].text.includes("Writeup 录制"), "默认关闭不应注入 writeup 块");
+    const rendered = h.tools.get("muteki_tick").output.render({}, tick).map((x) => x.text).join("\n");
+    assert.ok(!rendered.includes("写题模式已开"), "默认关闭不应出现写题提示");
+  });
+
+  await withHarness({ worker: async () => {} }, async (h) => {
+    writeJson(h.ledger("settings.json"), { writeup: true });
+    h.board(["use", "t-wu-on"]);
+    h.seedTask("写一步");
+    const tick = await h.call("muteki_tick", { limit: 1 });
+    await h.activations[0].result;
+    const text = h.activations[0].opts.prompt[0].text;
+    assert.ok(text.includes("## Writeup 录制"), "开启后 worker 提示词应带 writeup 块");
+    assert.ok(text.includes("writeup add"), "应给出 writeup add 命令");
+    assert.ok(text.includes("cua_run_code"), "应优先提示 DSH 电脑操控");
+    assert.ok(text.includes("APP_APPROVAL_UNAVAILABLE"), "应提示 CUA 未授权时退回");
+    assert.ok(text.includes("ego_screenshot"), "应给出 ego 浏览器退回方案");
+    assert.ok(text.includes(join(h.ws, ".muteki-board")), "ego 临时图路径应指向黑板目录");
+    const rendered = h.tools.get("muteki_tick").output.render({}, tick).map((x) => x.text).join("\n");
+    assert.ok(rendered.includes("写题模式已开"), "tick 返回应提示写题模式已开");
+
+    const out = await h.call("muteki_dispatch", { prompt: "第一步：打开登录页" });
+    assert.equal(out.kind, "activation");
+    const p2 = h.activations[1].opts.prompt[0].text;
+    assert.ok(p2.includes("第一步：打开登录页") && p2.includes("## Writeup 录制"), "dispatch 自定义 prompt 也应带 writeup 块");
+    const dRendered = h.tools.get("muteki_dispatch").output.render({}, out).map((x) => x.text).join("\n");
+    assert.ok(dRendered.includes("写题模式已开"), "dispatch 返回应提示写题模式已开");
+
+    h.seedTask("再写一步");
+    const run = await h.call("muteki_run", { limit: 1, max_rounds: 1 });
+    const runRendered = h.tools.get("muteki_run").output.render({}, run).map((x) => x.text).join("\n");
+    assert.ok(runRendered.includes("写题模式已开"), "run 返回应提示写题模式已开");
+  });
+});
+
+test("writeup 开关: bulk 批量模式共用题名，不注入 writeup 块", { skip: SKIP_REASON }, async () => {
+  await withHarness(
+    {
+      worker: async ({ name, board }) => {
+        board(["task", "done", String(name).replace(/^bulk-t/, "")]);
+      },
+    },
+    async (h) => {
+      writeJson(h.ledger("settings.json"), { mode: "bulk", tier: "lite", writeup: true });
+      h.board(["use", "t-wu-bulk"]);
+      h.seedTask("题1");
+      const out = await h.call("muteki_run", { challenge: "t-wu-bulk" });
+      assert.equal(out.stoppedReason, "empty");
+      assert.ok(h.activations.length >= 1);
+      assert.ok(!h.activations[0].opts.prompt[0].text.includes("Writeup 录制"), "bulk worker 提示词不应带 writeup 块");
+    },
+  );
+});

@@ -156,6 +156,10 @@ export const Config = z.object({
     .string()
     .default("evidence")
     .comment("首解门槛：evidence=带证据或已提交/已确认才算首解（防 worker 编造假旗）；accepted=只认平台确认（防靶场诱饵）；any=旧行为任何新 flag 都算。rejected 在三档下都不算首解；非法值回落 evidence"),
+  writeup: z
+    .boolean()
+    .default(false)
+    .comment("Writeup 录制：开启后 worker 提示词追加『关键步骤截图 + 人话说明』要求（截图优先 DSH 电脑操控 cua_run_code，退回 ego 浏览器 / chrome-use），用 board.py writeup add 记入时间线；收尾 board.py writeup build 拼成带图 writeup-<题>.md。bulk 批量模式共用题名，不追加"),
   claudeBin: z.string().default("claude"),
   claudeConfigDir: z.string().default(""),
   enabled: z.boolean().default(true),
@@ -213,7 +217,7 @@ export function apply(ctx, config) {
     "mode", "tier", "poolSize", "maxRunsPerHour", "burstRuns", "onQuota",
     "maxWaitMinutes", "stagnationLimit", "maxCostUsdPerHour", "maxRunsPerChallenge",
     "maxCostUsdPerChallenge", "workerUsdPerMinute", "estimateToActual", "costBasis",
-    "hardCancelOnFlag", "flagAlert", "firstSolveGate",
+    "hardCancelOnFlag", "flagAlert", "firstSolveGate", "writeup",
   ];
   const settingsFile = join(config.storageDir, "settings.json");
   // 数字键容错：工作台 <input> 可能写字符串，resolveLimits 只认 number，读时 coerce。
@@ -1037,7 +1041,7 @@ export function apply(ctx, config) {
    * 去路径分隔符与 Windows 保留字符、去尾点空格、折叠 `..`、限 64 字（按码点）。
    * 未净化时 challenge 里的 `../` 能读到黑板目录之外的 .md 并注入 worker prompt。
    */
-  const lessonsFile = (challenge) => {
+  const safeName = (challenge) => {
     const s = Array.from(
       String(challenge || "")
         .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_")
@@ -1047,8 +1051,9 @@ export function apply(ctx, config) {
     )
       .slice(0, 64)
       .join("");
-    return `lessons-${s || "default"}.md`;
+    return s || "default";
   };
+  const lessonsFile = (challenge) => `lessons-${safeName(challenge)}.md`;
 
   /** 尸检注入（借鉴 sapper）：上次 report/lessons 留下的教训，下次派单自动带上，别重复死路。 */
   const lessonsBlock = (cwd, challenge) => {
@@ -1062,6 +1067,32 @@ export function apply(ctx, config) {
       return "";
     }
   };
+
+  /** 写题模式（工作台 writeup 开关）：worker 边做边用真实截图 + 人话说明记 writeup 时间线。 */
+  const writeupOn = () => cfg().writeup === true;
+  const writeupBlock = (cwd, challenge) => {
+    if (!writeupOn()) return "";
+    const boardDir = join(cwd, ".muteki-board");
+    return fillCmd(`\n\n## Writeup 录制（工作台已开启，边做边留素材）
+这道题在录 writeup：关键节点要留下真实截图 + 人话说明；收尾主控会按顺序拼成 writeup-<题>.md。
+- 什么时候记：到达关键页面（首页/登录框/上传点/回显或报错/拿到 flag 的那一页）。失败尝试不用逐条记。
+- 截图（前一种不可用才换下一种）：
+  1) DSH 电脑操控（首选，工具 cua_run_code，程序里全局 cua）：
+     inspect(await cua.listApps())   // 先看正在运行的应用，找到浏览器的 id
+     const app = await cua.getApp("<上面的 id>"); const wins = await app.getWindows();
+     const win = await app.getWindow(wins.find(w => w.title.includes("靶场")).windowId);
+     const shot = await win.getScreenshot(); inspect(shot); inspect(shot.path);
+     把 shot.path 交给下面的 --image。报 APP_APPROVAL_UNAVAILABLE / MODEL_DOES_NOT_SUPPORT_IMAGES 或其它错就换 2)。
+  2) ego 浏览器：ego_navigate / ego_click / ego_fill 操作页面；ego_screenshot({ path: "${boardDir}\\ego-1.png", inline: false }) 存图（换文件名防撞），再把该文件交给 --image。
+  3) 再不行用 chrome-use 的 chrome_screenshot 存文件。都截不到就只记文字，别卡住做题。
+- 记一步：\`{{PYTHON}} {{BOARD}} writeup add "<小标题>" "<人话说明：用了什么方法、在 URL/输入框填了什么、到了哪个页面、看到什么>" --image "<截图文件路径>" [--url "<页面URL>"]\`
+- 写法像人写的题解：写真实的 URL / 输入值 / 回显，按操作顺序；别贴整页 HTML/源码，别用"首先其次最后综上所述"套话。`);
+  };
+  /** 工具返回里的写题模式提示（只在开关打开时出现，让主控知道收尾要拼 writeup）。 */
+  const writeupHint = () =>
+    writeupOn()
+      ? "\n写题模式已开：worker 会把关键步骤+截图记入 writeup 时间线（board.py writeup list 可看）；收尾用 board.py writeup build 生成带图的 writeup-<题>.md（写法见 muteki-board 技能）。"
+      : "";
 
   const workerPrompt = (task, contextText, challenge, remainingMs) => fillCmd(`你是 Muteki 蜂群的一名 Worker，只执行下面这一个有界 Step。
 
@@ -1123,7 +1154,7 @@ ${budgetLine(challenge, remainingMs)}
     const activation = await ctx.get("subagents").startActivation({
       provider: "spawn",
       label: opts.bulk ? `bulk-t${task.id}` : `tick-t${task.id}`,
-      prompt: [{ type: "text", text: (opts.bulk ? workerPromptBulk(task, challenge, opts.remainingMs) : workerPrompt(task, contextText, challenge, opts.remainingMs)) + lessonsBlock(cwd, challenge) }],
+      prompt: [{ type: "text", text: (opts.bulk ? workerPromptBulk(task, challenge, opts.remainingMs) : workerPrompt(task, contextText, challenge, opts.remainingMs) + writeupBlock(cwd, challenge)) + lessonsBlock(cwd, challenge) }],
       parent,
       signal: exec.signal,
       delivery: "parent",
@@ -1348,7 +1379,7 @@ ${budgetLine(challenge, remainingMs)}
         },
       },
       render: (_args, value) => [
-        { type: "text", text: `已派发子代理 ${value.name}（${value.childId}）· 题 ${value.challenge} · cwd ${value.cwd}` },
+        { type: "text", text: `已派发子代理 ${value.name}（${value.childId}）· 题 ${value.challenge} · cwd ${value.cwd}` + writeupHint() },
       ],
     },
     isConcurrencySafe: () => true,
@@ -1416,7 +1447,7 @@ ${budgetLine(challenge, remainingMs)}
           provider: "spawn",
           label: args.name || "muteki-worker",
           ...(args.name ? { name: args.name } : {}),
-          prompt: [{ type: "text", text: args.prompt + "\n\n## 预算（软收敛，硬闸仍会拦）\n" + budgetLine(challenge) + lessonsBlock(cwd, challenge) }],
+          prompt: [{ type: "text", text: args.prompt + "\n\n## 预算（软收敛，硬闸仍会拦）\n" + budgetLine(challenge) + writeupBlock(cwd, challenge) + lessonsBlock(cwd, challenge) }],
           parent,
           signal: exec.signal,
           delivery: "parent",
@@ -1505,7 +1536,8 @@ ${budgetLine(challenge, remainingMs)}
             (value.dispatched.length
               ? `本轮派发 ${value.dispatched.length} 个任务：` +
                 value.dispatched.map((item) => `t${item.taskId}→${item.name}`).join("、")
-              : "任务队列里没有可派发的 open 任务。"),
+              : "任务队列里没有可派发的 open 任务。") +
+            writeupHint(),
         },
       ],
     },
@@ -1697,7 +1729,8 @@ ${budgetLine(challenge, remainingMs)}
             (value.overrideNote ? `\n${value.overrideNote}` : "") +
             (value.resumeAt
               ? `\n约 ${new Date(value.resumeAt).toLocaleTimeString()} 回填出下一个令牌；要继续可再跑一次 muteki_run，或带 override_quota=true（仅 attended、只越过速率限制）。`
-              : ""),
+              : "") +
+            writeupHint(),
         },
       ],
     },

@@ -231,6 +231,7 @@ window.__ModuleLoader__.load({
       if (o.tier) out.tier = o.tier;
       else if (hasNums(o)) out.tier = tierOf(o);
       if (o.flagAlert) out.flagAlert = true;
+      if (o.writeup) out.writeup = true;
       // 首解门槛三档；非法/缺省回落 evidence（与 orchestrator 同默认）。
       if (o.firstSolveGate === "any" || o.firstSolveGate === "accepted" || o.firstSolveGate === "evidence") out.firstSolveGate = o.firstSolveGate;
       out.autoOpenPane = o.autoOpenPane !== false;
@@ -316,7 +317,7 @@ window.__ModuleLoader__.load({
             setStored(s);
             setDraft(function (prev) {
               if (prev) return prev; // 已有草稿不覆盖
-              var base = { mode: s.mode || "attended", autoOpenPane: s.autoOpenPane !== false, flagAlert: s.flagAlert === true, firstSolveGate: (s.firstSolveGate === "any" || s.firstSolveGate === "accepted") ? s.firstSolveGate : "evidence", currency: s.currency === "USD" ? "USD" : "CNY", usdToCny: Number(s.usdToCny) > 0 ? Number(s.usdToCny) : 7.2 };
+              var base = { mode: s.mode || "attended", autoOpenPane: s.autoOpenPane !== false, flagAlert: s.flagAlert === true, writeup: s.writeup === true, firstSolveGate: (s.firstSolveGate === "any" || s.firstSolveGate === "accepted") ? s.firstSolveGate : "evidence", currency: s.currency === "USD" ? "USD" : "CNY", usdToCny: Number(s.usdToCny) > 0 ? Number(s.usdToCny) : 7.2 };
               if (s.tier) base.tier = s.tier;
               if (hasNums(s)) { NUMKEYS.forEach(function (k) { if (s[k] !== undefined) base[k] = s[k]; }); if (s.costBasis) base.costBasis = s.costBasis; }
               // 无覆盖时默认「人主导 + 跟随预设」：推荐档只以 badge 标示，
@@ -590,6 +591,14 @@ window.__ModuleLoader__.load({
                       onClick: function () { set("firstSolveGate", g.id); },
                     }, g.nm));
                 })))),
+          h(Tip, { text: "写题模式（Writeup）：派单时在 worker 提示词里追加录制要求——关键节点用 DSH 电脑操控（cua_run_code）截窗口图，不可用则退回 ego 浏览器（ego_screenshot）或 chrome-use；每步用 board.py writeup add 把真实截图+人话说明记进时间线，收尾 board.py writeup build 拼成带图的 writeup-<题>.md。bulk 批量模式不追加。" },
+            h("div", { className: "mw-row", style: { marginTop: 8 } },
+              h("div", null, h("div", { className: "lb" }, "Writeup 录制（边做边截图）"), h("div", { className: "ds" }, "worker 关键节点截图上时间线，收尾拼成像人写的带图题解")),
+              h("button", {
+                className: "mw-switch" + (draft.writeup ? " on" : ""),
+                role: "switch", "aria-checked": !!draft.writeup,
+                onClick: function () { set("writeup", !draft.writeup); },
+              }))),
           h("div", { className: "mw-row", style: { marginTop: 8 } },
             h("div", null, h("div", { className: "lb" }, "计价货币"), h("div", { className: "ds" }, "DSH/DeepSeek 按人民币计费；内部估算仍为美元标价，按汇率换算显示")),
             h("div", { style: { marginLeft: "auto", display: "flex", gap: 6 } },

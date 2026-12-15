@@ -35,7 +35,7 @@ const SETTINGS_KEYS = [
   "mode", "tier", "poolSize", "maxRunsPerHour", "burstRuns", "onQuota",
   "maxWaitMinutes", "stagnationLimit", "maxCostUsdPerHour", "maxRunsPerChallenge",
   "maxCostUsdPerChallenge", "workerUsdPerMinute", "estimateToActual", "costBasis",
-  "hardCancelOnFlag", "autoOpenPane", "currency", "usdToCny", "flagAlert", "firstSolveGate",
+  "hardCancelOnFlag", "autoOpenPane", "currency", "usdToCny", "flagAlert", "firstSolveGate", "writeup",
 ];
 
 // 工作台 UI 不托管（无控件）但编排器会读的覆盖键：保存时省略=保留原值，不当作收回。
@@ -50,10 +50,17 @@ const NUMERIC_KEYS = new Set([
   "workerUsdPerMinute", "estimateToActual", "usdToCny",
 ]);
 
+// 布尔键：只有「真」值才落盘（客户端 normalize 对 false 直接省略，等价于收回开关）
+const BOOLEAN_KEYS = new Set(["writeup"]);
+
 function coerce(key, value) {
   if (NUMERIC_KEYS.has(key) && typeof value === "string" && value.trim() !== "") {
     const n = Number(value);
     if (Number.isFinite(n)) return n;
+  }
+  if (BOOLEAN_KEYS.has(key)) {
+    if (typeof value === "string") return value === "true" || value === "1";
+    return value === true || value === 1;
   }
   return value;
 }

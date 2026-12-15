@@ -195,19 +195,55 @@ priority：1 低 / 2 中 / 3 高。`task claim` 只在 open 状态成功，抢�
 {{PYTHON}} {{BOARD_PY}} lessons
 {{PYTHON}} {{BOARD_PY}} lessons --print-only
 
-# 复盘报告：默认 Markdown（可直接贴 writeup），--json 供插件消费；--challenge / --all 指定范围
+# 复盘报告：默认 Markdown（内部复盘/尸检用；对外的带图题解用 writeup build），--json 供插件消费；--challenge / --all 指定范围
 {{PYTHON}} {{BOARD_PY}} report
 {{PYTHON}} {{BOARD_PY}} report --json
+
+# 写题模式（Writeup 录制）：关键步骤 + 真实截图 → 带图的 writeup-<题>.md（工作台「Writeup 录制」开关）
+{{PYTHON}} {{BOARD_PY}} writeup add "打开登录页" "访问 http://… 看到登录框，用户名/密码两个输入框" --image <截图路径> --url "http://…"
+{{PYTHON}} {{BOARD_PY}} writeup list
+{{PYTHON}} {{BOARD_PY}} writeup show w1
+{{PYTHON}} {{BOARD_PY}} writeup del w1
+{{PYTHON}} {{BOARD_PY}} writeup build --intro "一句话导语"
 ```
 
 **首解门槛（防假旗）**：编排器的首解判定（横幅 + 硬收束 + run `stoppedReason=flag`）读 flag 的**证据与验证状态**，不只值：默认 `firstSolveGate=evidence`——绑了 `--artifact` 证据、或状态推进到 submitted/accepted 才算首解；`accepted` 只认平台确认（连靶场诱饵也防）；`any` 保留旧行为。**rejected 在三档下都不算首解**；已贴横幅的旗标被判错时 `flags.jsonl` 补一行 `flag-status`，工作台灰显「平台判错」。无证据的 candidate 假旗不贴不收束；状态推进后（补证据 / submitted / accepted）下一次扫描补报，真旗不会漏。门槛在工作台「首解门槛（防假旗）」切换，或写 settings.json 的 `firstSolveGate`。
 
 `search` 覆盖 fact / deadend / flag / **task / review**（按题隔离，`--all` 跨题）；`read` 同样按题隔离——别题的记录读不到（exit 1，「没有 f1」），跨题回看用 `context --all` / `report --all`。
-`read` 支持 `f3` / `d2` / `g1` / `r1` / **`t2`** / `a<证据id>`，输出该条记录的全部字段；若该记录有血缘边会附 `lineage:` 段。`chain <id>` 双向吐攻击链（限深防环、同边只打印一次）。`link` 的 kind 仅 `derived_from` / `proves` / `disproves`，src/dst 必须存在且属当前题，重复边幂等不重记。`lessons` 生成/查看本题尸检教训（死路/复核/flag/可复用结论），`report` 也会自动写一份，下次派单自动注入。文件名按题名净化（路径分隔符与 `..` 变 `_`，限 64 字），编排器用同一规则读取。
+`read` 支持 `f3` / `d2` / `g1` / `r1` / **`t2`** / **`w1`** / `a<证据id>`，输出该条记录的全部字段；若该记录有血缘边会附 `lineage:` 段。`chain <id>` 双向吐攻击链（限深防环、同边只打印一次）。`link` 的 kind 仅 `derived_from` / `proves` / `disproves`，src/dst 必须存在且属当前题，重复边幂等不重记。`lessons` 生成/查看本题尸检教训（死路/复核/flag/可复用结论），`report` 也会自动写一份，下次派单自动注入。文件名按题名净化（路径分隔符与 `..` 变 `_`，限 64 字），编排器用同一规则读取。
 
-id 前缀：`f`=fact/observation、`d`=deadend、`g`=flag、`t`=task、`r`=review、`a`=artifact。
+id 前缀：`f`=fact/observation、`d`=deadend、`g`=flag、`t`=task、`r`=review、`a`=artifact、`w`=writeup 步骤。
 
 **写操作也接受带前缀的 id**：`task done t1` 等价于 `task done 1`，`task claim/drop/reopen t1`、`flagstatus g1`、`review resolve r1` 同理。前缀必须与命令匹配（给 task 传 `g1` 会 exit 2），不会静默当成另一条记录。照着 `task list` / `read` 显示的样子抄即可。
+
+## Writeup（写题模式）
+
+工作台「Writeup 录制」开关打开后，编排器会在每次派单的 worker 提示词里追加录制要求（`muteki_dispatch` 的自定义 prompt 也一样；bulk 批量模式共用题名，不追加）。产出一份**像人写的**带图题解——不是把前端/HTML 抓下来贴进文档——按操作顺序写「用了什么方法 → 在 URL / 输入框填了什么 → 到了什么页面、看到什么 → 截一张图」。
+
+**截图从哪来（按优先级，前一种不可用才换下一种）**
+
+1. **DSH 电脑操控（首选）**：工具 `cua_run_code`（程序里全局 `cua`）。`cua.listApps()` / `cua.getApp("<应用名或 id>")` → `await app.getWindows()` → `await app.getWindow(windowId)` → `await win.getScreenshot()` 得到 `shot`（`shot.path` 指向真实附件图片，另有 `width/height`）；`inspect(shot)` 给模型看，`inspect(shot.path)` 打路径。受委派子代理沿用根会话的应用授权——未授权会报 `APP_APPROVAL_UNAVAILABLE`，这时不要反复重试，换第 2 种（或让主控先在主会话里授权该应用）。
+2. **ego 浏览器（退回）**：`ego_navigate` / `ego_click` / `ego_fill` 操作页面；`ego_screenshot({ path: "<工作目录>\\.muteki-board\\ego-<名>.png", inline: false })` 把 PNG 存进黑板目录。
+3. **chrome-use（再退回）**：`chrome_*` 工具操作 + `chrome_screenshot` 存文件。
+4. 都不可用 / 截图失败：照样 `writeup add` 只记文字，不要因为截不到图卡住做题。
+
+**记一步**：`writeup add "<小标题>" "<说明>" --image <截图路径> [--url <URL>]`
+- `--image` 可重复（同一步多张图）；图片必须真实存在且是图片（PNG/JPEG/WebP/GIF，按文件头识别，CUA 附件无扩展名也能收）；文件会复制进 `.muteki-board/writeup-<题>/img/w<id>-<slug>.<ext>` 并改名，源图若在黑板目录里是临时文件会被清掉。
+- 记的是**关键节点**：入口页、输入/发送载荷、回显/报错、拿到 flag 的页面。失败尝试不用逐条记，写题解时一句带过即可。
+- 写错的步骤 `writeup del w3` 删掉（连同它的图）。
+
+**像人写的题解（写作准则）**
+
+- 按真实操作顺序写，一步一个动作，标题就是这一步在干什么（「打开登录页」「布尔盲注跑 admin 密码」「上传一句话拿 shell」），别用「步骤一」「第一步：信息收集」这类模板腔。
+- 写**真实输入**：URL、表单里填的值、payload、命令、看到的回显；让读者照着能复现。
+- 不要贴整页 HTML / 源码 dump / 抓取的前端文本；需要引用代码或回显时只截关键几行放进代码块。
+- 不要「作为 AI」「综上所述」「首先/其次/最后」这类套话；用做题人的口吻，比如「先试了 admin/admin，不行；抓包看到 …，改成 … 就进去了」。
+- 每张截图前后要有一句话说明它是什么，别把图直接丢在那里。
+- `--url` 填这一步所在页面地址（可选，build 时单独一行渲染）。
+
+**拼题解**：`writeup build [--title "xx Writeup"] [--intro "一句导语"] [--out 路径]`
+- 默认写 `.muteki-board/writeup-<题>.md`；图片链接相对输出 md 所在目录（换 `--out` 按相对路径重算）；文末自动带出本题非 `rejected` 的 flag（`## Flag` 代码块）。
+- `build` 可反复跑（按 `writeup_steps` 当前内容重建）；要改文案/删步骤改完重跑即可，手改输出 md 会被下次 build 覆盖。
 
 ## 什么时候写
 
