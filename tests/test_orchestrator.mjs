@@ -1765,11 +1765,15 @@ test("writeup 豁免: 首解只杀解题 worker，[writeup] 录制 worker 豁免
       const text = h.tools.get("muteki_run").output.render({}, out).map((x) => x.text).join("\n");
       assert.ok(text.includes("首解硬收束：已中断 1 个解题 worker"), text);
       assert.ok(text.includes("豁免 1 个 [writeup] 录制 worker 继续在后台运行"), text);
+      // 哨兵下一拍（1s 轮询）不应把 run 已报过的 flag 再判一次 fresh（否则多一条 flag-cancel）
+      await sleep(1400);
       // 放行录制 worker：它 mark done 并正常结束
       releaseWriteup = true;
       await writeupRec.result;
       const done = JSON.parse(h.board(["task", "list", "--status", "all", "--json"]).stdout);
       assert.equal(done.find((r) => r.id === 1).status, "done", "录制 worker 完成后自己标 done");
+      const fcAll = readFileSync(h.ledger("subagents.jsonl"), "utf8").trim().split("\n").map((x) => JSON.parse(x)).filter((r) => r.kind === "flag-cancel");
+      assert.equal(fcAll.length, 1, "flag-cancel 只应留一条（run 收束后哨兵不重复判同一 flag）");
     },
   );
 });

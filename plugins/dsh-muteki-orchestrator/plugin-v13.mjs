@@ -1892,6 +1892,12 @@ ${budgetLine(challenge, remainingMs)}
         const rows = freshFlags();
         recordRejected(challenge, knownFlags(cwd), seenFor(challenge));
         recordNewFlags(challenge, rows, seenFor(challenge));
+        // 同步哨兵 baseline：run 自己已报过的 flag 不再被 watchTick 下一拍当成「新旗」再判一次
+        // （豁免的 writeup worker 还在跑时 watchTimer 不会停，原来这里会多调一次 cancelOnFlag，
+        //  留下重复的 flag-cancel 留痕 / 对已收束 worker 再 interrupt 一遍）。
+        if (watchChallenge === challenge && watchBaseline) {
+          for (const f of rows) watchBaseline.add(flagValue(f));
+        }
         return rows.map(flagValue);
       };
 
