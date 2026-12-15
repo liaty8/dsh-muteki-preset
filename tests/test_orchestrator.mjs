@@ -1074,7 +1074,7 @@ test("bulk: worker 不标 done 的任务最多重试一次，再失败 drop", { 
   );
 });
 
-test("bulk: 提示词屏蔽共享 flag 捷径；attended 的 limit 上限仍是 3", { skip: SKIP_REASON }, async () => {
+test("bulk: 提示词屏蔽共享 flag 捷径；attended 的 limit 上限是 4", { skip: SKIP_REASON }, async () => {
   await withHarness(
     {
       config: { mode: "bulk", tier: "lite" },
@@ -1107,7 +1107,7 @@ test("bulk: 提示词屏蔽共享 flag 捷径；attended 的 limit 上限仍是 
       h.board(["use", "t-attended-cap"]);
       for (let i = 1; i <= 6; i += 1) h.seedTask(`题${i}`);
       const out = await h.call("muteki_run", { challenge: "t-attended-cap", limit: 9 });
-      assert.equal(peak, 3, "attended 单题路径 limit 仍夹在 3");
+      assert.equal(peak, 4, "attended 单题路径 limit 夹在 4");
       assert.equal(out.bulk, undefined);
     },
   );
@@ -1565,9 +1565,9 @@ test("渲染: tick 回显 cwd/challenge、run 回显每轮上限（clamp 可见�
     assert.match(tickText, /题 t-render-echo · cwd /);
     h.board(["task", "reopen", String(tick.dispatched[0].taskId)]);
     const run = await h.call("muteki_run", { challenge: "t-render-echo", limit: 5, max_rounds: 1 });
-    assert.equal(run.limit, 3);
+    assert.equal(run.limit, 4);
     const runText = h.tools.get("muteki_run").output.render({}, run).map((x) => x.text).join("\n");
-    assert.match(runText, /每轮上限 3/);
+    assert.match(runText, /每轮上限 4/);
   });
 });
 

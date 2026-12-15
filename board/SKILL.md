@@ -90,7 +90,7 @@ priority：1 低 / 2 中 / 3 高。`task claim` 只在 open 状态成功，抢�
 
 **停滞熔断**：进展只认「新增带证据的 fact」或「新增 flag」，observation 与 deadend 不算。连续 `stagnationLimit` 轮（attended 5 / unattended 3，0=关闭）无进展会写一条 `review --kind gap` 并停下等人换思路——**这时不要原样重跑，先 `review list --status open` 看意见**，再决定换方向、换入口还是换 `muteki_cli` 异构打一遍。注意前提是队列里有足够任务：每轮只取 `limit` 条，**队列先空会先以 `empty` 停止**，所以只放 3 条任务时看不到 5 轮停滞。
 
-`muteki_tick` 只驱动一轮调度：开工先回收卡在 claimed 的任务（与 `muteki_run` 一致），再从任务队列取最高优先级的 open 任务（limit 1-3），原子认领后各派一个全新上下文的子代理，立即返回。
+`muteki_tick` 只驱动一轮调度：开工先回收卡在 claimed 的任务（与 `muteki_run` 一致），再从任务队列取最高优先级的 open 任务（limit 1-4），原子认领后各派一个全新上下文的子代理，立即返回。
 
 **批量靶场（mode=bulk）**：一次打几十上百道独立题时把配置切 `mode: bulk`（tier `lite/standard/max` = 并发池 4/8/16，改完重启 DSH）。`use <靶场名>` 后**一题一条 task**（detail 自包含：目标地址/端口、预期证据、停止边界），一次 `muteki_run` 跑到队列抽干：完成驱动池——任一 worker 结束立刻补位，不等整批最慢者；flag 按题归属，**不做全局首解停摆**；无停滞熔断；worker 没标 done 的任务重试一次后 drop。`limit` 可临时覆盖池上限（1-16），`max_rounds` 不生效，`max_minutes` 默认 120。返回值带 `bulk` 明细（poolSize/peakPool/solved/dropped）。单道硬题深度攻坚仍用 attended。
 

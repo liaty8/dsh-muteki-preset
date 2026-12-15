@@ -1585,7 +1585,7 @@ ${budgetLine(challenge, remainingMs)}
     parameters: {
       limit: {
         type: "number",
-        description: "本轮最多派几个任务，1-3，默认 2。",
+        description: "本轮最多派几个任务，1-4，默认 2。",
       },
       cwd: {
         type: "string",
@@ -1650,7 +1650,7 @@ ${budgetLine(challenge, remainingMs)}
       if (!subagents) throw new Error("muteki_tick 需要 subagents 服务，但当前 scope 不可用");
       const cwd = args.cwd || (await sessionCwd(exec.agent, exec.signal)) || process.cwd();
       const challenge = currentChallenge(cwd);
-      const limit = Math.max(1, Math.min(3, args.limit ?? 2));
+      const limit = Math.max(1, Math.min(4, args.limit ?? 2));
       // 与 muteki_run 一致：先回收上次中断后卡在 claimed 的任务，否则手动 tick 会看到空队列。
       try {
         runBoard(["task", "reclaim", "--minutes", "30"], cwd);
@@ -1709,7 +1709,7 @@ ${budgetLine(challenge, remainingMs)}
       },
       limit: {
         type: "number",
-        description: "每轮最多并行派几个子代理，1-3，默认 2；mode=bulk 时为并发池上限 1-16（省略按 tier）。",
+        description: "每轮最多并行派几个子代理，1-4，默认 2；mode=bulk 时为并发池上限 1-16（省略按 tier）。",
       },
       cwd: {
         type: "string",
@@ -1764,7 +1764,7 @@ ${budgetLine(challenge, remainingMs)}
           overrideRequested: { type: "boolean" },
           overrideNote: { type: "string" },
           stagnantRounds: { type: "number" },
-          // 生效每轮并发（attended，clamp 1-3）；bulk 不返回此键
+          // 生效每轮并发（attended，clamp 1-4）；bulk 不返回此键
           limit: { type: "number" },
           // 首解即报：是否解出 flag + 给主会话的下一步提示（跳过 review 直接报 flag）
           solved: { type: "boolean" },
@@ -1865,7 +1865,7 @@ ${budgetLine(challenge, remainingMs)}
       const subagents = ctx.get("subagents");
       if (!subagents) throw new Error("muteki_run 需要 subagents 服务，但当前 scope 不可用");
       const cwd = args.cwd || (await sessionCwd(exec.agent, exec.signal)) || process.cwd();
-      const limit = Math.max(1, Math.min(3, args.limit ?? 2));
+      const limit = Math.max(1, Math.min(4, args.limit ?? 2));
       const maxRounds = Math.max(1, Math.min(50, args.max_rounds ?? 10));
       const maxMs = Math.max(1, Math.min(120, args.max_minutes ?? 20)) * 60_000;
       const started = Date.now();
@@ -2080,7 +2080,7 @@ ${budgetLine(challenge, remainingMs)}
         kind: "run",
         challenge,
         rounds,
-        // 生效的每轮并发（args.limit 已 clamp 到 1-3）。报出来避免把
+        // 生效的每轮并发（args.limit 已 clamp 到 1-4）。报出来避免把
         // 「多轮累计派发数」误读成「同时并行数」。
         limit,
         dispatched,

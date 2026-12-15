@@ -71,7 +71,7 @@ Copy-Item .\plugin-v13.mjs "$p\muteki-orchestrator.mjs" -Force
 
 ## bulk 靶场批量模式
 
-单题攻坚的形状（每轮 ≤3 个 worker、等整批最慢者、全局首解 cancel、停滞熔断）打**几十上百道独立题**的靶场是错的形状：编排轮次多、席位空转、第一个 flag 就把整批停掉。`mode: bulk` 换一条路径：
+单题攻坚的形状（每轮 ≤4 个 worker、等整批最慢者、全局首解 cancel、停滞熔断）打**几十上百道独立题**的靶场是错的形状：编排轮次多、席位空转、第一个 flag 就把整批停掉。`mode: bulk` 换一条路径：
 
 - **完成驱动并发池**：任一 worker 结束立刻补派下一个 open 任务，不等整批最慢者；池上限按 tier（`limit` 参数可临时覆盖，1–16）。
 - **flag 按题归属**：整批共用一个 challenge，每个 worker 派单前快照 flag baseline，结束时差集归到该题；**不做全局首解 cancel**，worker 提示词也屏蔽了「图中已有 flag 就结束」的共享捷径。
