@@ -1658,6 +1658,9 @@ test("writeup 开关: 默认关闭不注入；settings.json writeup=true 时 wor
     assert.ok(text.includes("writeup add"), "应给出 writeup add 命令");
     assert.ok(text.includes("cua_run_code"), "应优先提示 DSH 电脑操控");
     assert.ok(text.includes("APP_APPROVAL_UNAVAILABLE"), "应提示 CUA 未授权时退回");
+    assert.ok(text.includes("Chrome") && text.includes("Edge"), "应写清浏览器优先级 Chrome → Edge");
+    assert.ok(text.includes("USER_ACTIVE") && text.includes("setValue"), "应写清 USER_ACTIVE 的成因与应对");
+    assert.ok(text.includes("截不全") && text.includes("鼠标指针"), "应提醒 ego 截图截不全/带指针");
     assert.ok(text.includes("ego_screenshot"), "应给出 ego 浏览器退回方案");
     assert.ok(text.includes(join(h.ws, ".muteki-board")), "ego 临时图路径应指向黑板目录");
     const rendered = h.tools.get("muteki_tick").output.render({}, tick).map((x) => x.text).join("\n");
@@ -1733,6 +1736,11 @@ test("writeup 豁免: 首解只杀解题 worker，[writeup] 录制 worker 豁免
       assert.equal(out.hardCancel.exempted[0].childId, byRole.writeup.childId);
       assert.equal(out.hardCancel.exempted[0].taskId, 1);
       assert.equal(out.hardCancel.exempted[0].challenge, "t-we-exempt");
+      const sent = h.sentMessages.get(byRole.writeup.childId) || [];
+      assert.equal(sent.length, 1, "豁免的录制 worker 应收到首解 steer 通知（不是只豁免不通知）");
+      assert.equal(sent[0].senderId, "parent-test", "通知 sender 应是调用者 agent（exact live parent）");
+      assert.ok(sent[0].content[0].text.includes("首解已出") && sent[0].content[0].text.includes("board.py context"), "通知文案应让它立刻读 context");
+      assert.ok(sent[0].signal && typeof sent[0].signal.aborted === "boolean", "sendMessage 应带 signal");
       const writeupRec = h.activations.find((a) => a.childId === byRole.writeup.childId);
       const solverRec = h.activations.find((a) => a.childId === byRole.solver.childId);
       assert.ok(solverRec.interrupted && solverRec.disposed, "解题 worker 应被中断+dispose");
@@ -1745,6 +1753,10 @@ test("writeup 豁免: 首解只杀解题 worker，[writeup] 录制 worker 豁免
       assert.ok(wp.includes("--challenge t-we-exempt"));
       assert.ok(wp.includes("task done 1"));
       assert.ok(wp.includes("cua_run_code") && wp.includes("ego_screenshot"), "仍保留截图三级退回");
+      assert.ok(wp.includes("Chrome") && wp.includes("USER_ACTIVE") && wp.includes("setValue"), "录制 worker 也应带浏览器优先级与 USER_ACTIVE 应对");
+      assert.ok(wp.includes("硬规则，优先级高于一切录制动作") && wp.includes("绝不解题"), "录制 worker 应有等首解硬规则");
+      assert.ok(!wp.includes("单次 sleep 可以长一点"), "旧的软要求应已删除");
+      assert.ok(wp.includes("⚠️") && wp.includes("一律以"), "应有详情冲突兜底声明");
       const sp = solverRec.opts.prompt[0].text;
       assert.ok(sp.includes("你是 Muteki 蜂群的一名 Worker"), "solver 仍用普通提示词");
       assert.ok(sp.includes("若主控可能已切题"), "solver 提示词也补了钉题提示");
@@ -1759,6 +1771,8 @@ test("writeup 豁免: 首解只杀解题 worker，[writeup] 录制 worker 豁免
       assert.equal(fc.cancelled, 1);
       assert.equal(fc.exempted.length, 1);
       assert.equal(fc.exempted[0].childId, byRole.writeup.childId);
+      const fn = slog.trim().split("\n").map((x) => JSON.parse(x)).find((r) => r.kind === "flag-notify");
+      assert.ok(fn && fn.ok === true && fn.childId === byRole.writeup.childId && fn.messageId, "通知成功应留痕 flag-notify ok:true");
       // advice 两段式 + render 文案
       assert.ok(out.advice.includes("跳过 review"));
       assert.ok(out.advice.includes("不要等 writeup") && out.advice.includes("已交付") && out.advice.includes("writeup build --challenge"), "advice 应两段式提示");
@@ -1774,6 +1788,44 @@ test("writeup 豁免: 首解只杀解题 worker，[writeup] 录制 worker 豁免
       assert.equal(done.find((r) => r.id === 1).status, "done", "录制 worker 完成后自己标 done");
       const fcAll = readFileSync(h.ledger("subagents.jsonl"), "utf8").trim().split("\n").map((x) => JSON.parse(x)).filter((r) => r.kind === "flag-cancel");
       assert.equal(fcAll.length, 1, "flag-cancel 只应留一条（run 收束后哨兵不重复判同一 flag）");
+    },
+  );
+});
+
+test("writeup 豁免: 首解通知发送失败只留痕，不影响豁免与收束", { skip: SKIP_REASON }, async () => {
+  let releaseWriteup = false;
+  await withHarness(
+    {
+      config: { flagAlert: true, burstRuns: 100, maxRunsPerHour: 100 },
+      sendMessageError: "inbox unavailable",
+      worker: async ({ name, board, cancelled }) => {
+        if (String(name).startsWith("writeup-")) {
+          const guard = Date.now() + 8000;
+          while (!releaseWriteup && !cancelled() && Date.now() < guard) await sleep(50);
+          board(["task", "done", "1"]);
+          return;
+        }
+        await sleep(150);
+        board(["flag", "flag{notifyfail}", "--source", "t", "--artifact", FLAG_AID]);
+        const guard = Date.now() + 8000;
+        while (!cancelled() && Date.now() < guard) await sleep(50);
+      },
+    },
+    async (h) => {
+      h.makeArtifact(FLAG_AID, "mock flag evidence");
+      h.board(["use", "t-we-notifyfail"]);
+      h.board(["task", "add", "[writeup] 录制", "--detail", "只录制", "--priority", "2"]); // t1
+      h.board(["task", "add", "解题", "--detail", "拿到 flag", "--priority", "3"]); // t2
+      const out = await h.call("muteki_run", { challenge: "t-we-notifyfail", limit: 2 });
+      assert.equal(out.stoppedReason, "flag", "通知失败不应影响首解收束");
+      assert.equal(out.hardCancel.exempted.length, 1, "通知失败不应影响豁免");
+      await sleep(30);
+      const slog = readFileSync(h.ledger("subagents.jsonl"), "utf8");
+      const fn = slog.trim().split("\n").map((x) => JSON.parse(x)).find((r) => r.kind === "flag-notify");
+      assert.ok(fn && fn.ok === false && String(fn.error).includes("inbox unavailable"), "发送失败应留痕 flag-notify ok:false");
+      releaseWriteup = true;
+      const wr = h.activations.find((a) => a.opts.label.startsWith("writeup-"));
+      await wr.result;
     },
   );
 });

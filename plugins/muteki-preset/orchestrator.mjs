@@ -896,6 +896,24 @@ export function apply(ctx, config) {
   let watchChallenge = null;
   let runPolling = 0;
 
+  /** 首解豁免时主动 steer 通知录制 worker：能走 subagents.sendMessage 就发；失败只留痕，绝不影响豁免与收束。 */
+  const writeupFlagNotice = "首解已出：立即运行 board.py context 读取本题的 flag 与解法 fact，按它复现录制；不要再自己尝试解题。";
+  const notifyWriteupWorker = (subagents, childId, worker) => {
+    const fail = (err) => logSubagent("flag-notify", { childId, challenge: worker?.challenge, ok: false, error: err instanceof Error ? err.message : String(err) });
+    try {
+      if (typeof subagents?.sendMessage !== "function" || !worker?.parent) {
+        fail("subagents.sendMessage 不可用或无 parent");
+        return;
+      }
+      const message = [{ type: "text", text: writeupFlagNotice }];
+      Promise.resolve(subagents.sendMessage(worker.parent, childId, message, { signal: new AbortController().signal }))
+        .then((messageId) => logSubagent("flag-notify", { childId, challenge: worker.challenge, ok: true, messageId }))
+        .catch(fail);
+    } catch (err) {
+      fail(err);
+    }
+  };
+
   /**
    * 中断活 worker：interrupt 发信号 + dispose 硬收束；失败不再静默吞掉。
    * reason==="flag"（首解）：只中断解题 worker；role==="writeup" 的录制 worker 豁免，
@@ -914,6 +932,7 @@ export function apply(ctx, config) {
           ...(typeof worker.taskId === "number" ? { taskId: worker.taskId } : {}),
           challenge: worker.challenge,
         });
+        notifyWriteupWorker(subagents, childId, worker); // 豁免不等于通知：主动让录制 worker 立刻读 flag/解法 fact
         continue;
       }
       try {
@@ -1103,15 +1122,17 @@ export function apply(ctx, config) {
     return fillCmd(`\n\n## Writeup 录制（工作台已开启，边做边留素材）
 这道题在录 writeup：关键节点要留下真实截图 + 人话说明；收尾主控会按顺序拼成 Word 题解 writeup-<题>.docx（截图内嵌、图注居中）。
 - 什么时候记：到达关键页面（首页/登录框/上传点/回显或报错/拿到 flag 的那一页）。失败尝试不用逐条记。
-- 截图（前一种不可用才换下一种）：
+- 截图（真实窗口截图，不要伪造、不要抓前端贴文本；前一种真的不可用才换下一种）：
   1) DSH 电脑操控（首选，工具 cua_run_code，程序里全局 cua）：
-     inspect(await cua.listApps())   // 看正在运行的应用（没开浏览器就再 inspect(await cua.findApps("Edge")) 找已安装的）
-     const app = await cua.getApp("<上面的 id>"); const wins = await app.getWindows();
+     inspect(await cua.listApps())   // 看正在运行的应用：浏览器先选 Chrome（名字是 chrome），没有再选 Edge（Microsoft Edge / MSEdge）；id 原样复制别自己拼。没开浏览器就 inspect(await cua.findApps("Chrome")) 或 "Edge" 找已安装的
+     const app = await cua.getApp("<浏览器那条的 id>"); const wins = await app.getWindows();
      const win = await app.getWindow(wins.find(w => w.title.includes("靶场")).windowId);
+     // 窗口最小化时 isOnScreen=false、bounds 可能是负坐标：先 await win.show() 还原再操作
      const shot = await win.getScreenshot(); inspect(shot); inspect(shot.path);
-     把 shot.path 交给下面的 --image。报 APP_APPROVAL_UNAVAILABLE / MODEL_DOES_NOT_SUPPORT_IMAGES 或其它错就换 2)。
-  2) ego 浏览器：ego_navigate / ego_click / ego_fill 操作页面；ego_screenshot({ path: "${boardDir}\\ego-1.png", inline: false }) 存图（换文件名防撞），再把该文件交给 --image。
-  3) 再不行用 chrome-use 的 chrome_screenshot 存文件。都截不到就只记文字，别卡住做题。
+     把 shot.path 交给下面的 --image。
+     报 USER_ACTIVE（桌面 500ms 内有键鼠输入，typeText/paste/scroll 最多等 1000ms 仍等不到静默、动作未派发）不是权限错：停几秒重试一次；仍不行该输入改走窗口级 setValue/invoke（先 await win.getAccessibilityTree() 找元素 id，再 await win.setValue(id, "文本") 或 await win.invoke(id)）；还不行换另一个浏览器（Chrome↔Edge）同法试一次；不要对同一输入反复重试。两个浏览器都不行，或报 APP_APPROVAL_UNAVAILABLE / MODEL_DOES_NOT_SUPPORT_IMAGES 等 → 换 2)。
+  2) ego 浏览器（最后手段；它的截图常截不全整个浏览器窗口，还会截到操控时的鼠标指针把图污染，尽量用 1)）：ego_navigate / ego_click / ego_fill 操作页面；ego_screenshot({ path: "${boardDir}\\ego-1.png", inline: false }) 存图（换文件名防撞），再把该文件交给 --image。
+  3) 再不行用 chrome-use 的 chrome_screenshot 存文件。都截不到就只记文字，别卡住做题（录制 worker 在最终回复里说明缺图）。
 - 记一步：\`{{PYTHON}} {{BOARD}} writeup add "<小标题>" "<人话说明：用了什么方法、在 URL/输入框填了什么、到了哪个页面、看到什么>" --image "<截图文件路径>" [--url "<页面URL>"] --challenge "${challenge || "default"}"\`
 - 写法像人写的题解：写你做了什么、输入了什么、回显是什么（真实 URL / 表单值 / payload / 命令），按操作顺序；正文可用 \`行内代码\`、**加粗** 和 \`\`\` 围栏代码块（build 按 Word 样式渲染）；别写成页面元素清单（别逐一罗列占位符/颜色/布局），别贴整页 HTML/源码，别用"首先其次最后综上所述"套话。`);
   };
@@ -1145,22 +1166,29 @@ export function apply(ctx, config) {
 详情：${task.detail || "（无）"}${writeupPinBlock(challenge)}
 
 ## 你只负责录制
+⚠️ 若上方「详情」或本节描述与角色定位冲突（例如让你自己动手走通、自己解题），一律以「你只负责录制、绝不解题」为准。
 - 不要在黑板写 flag、不要改事实/死路/别人的任务；你唯一要写黑板的命令是：
   \`${pin} & {{PYTHON}} {{BOARD}} writeup add "<小标题>" "<人话说明>" --image "<真实截图路径>" [--url "<页面URL>"] --challenge ${ch}\`
   以及收尾的 \`${pin} & {{PYTHON}} {{BOARD}} task done ${task.id}\`。
 
 ## 步骤
 a) 先看本题现状：\`${pin} & {{PYTHON}} {{BOARD}} context\` 看 fact/deadend/flag；\`${pin} & {{PYTHON}} {{BOARD}} writeup list\` 看已录了哪几步（w 编号/标题，已录的不要重复录）。已有 flag 或解法 fact → 直接按它复现录制；还没有 → 先把现在能录的录了（题目首页、正常查询/正常行为页面）。
-b) 关键节点要留下真实截图（不要伪造、不要抓前端贴文本），按优先级（前一种不可用才换下一种）：
+b) 关键节点要留下真实截图（不要伪造、不要抓前端贴文本），按优先级（前一种真的不可用才换下一种）：
    1) DSH 电脑操控（首选，工具 cua_run_code，程序里全局 cua）：
-      inspect(await cua.listApps())   // 没开浏览器再 inspect(await cua.findApps("Edge"))
-      const app = await cua.getApp("<上面的 id>"); const wins = await app.getWindows();
+      inspect(await cua.listApps())   // 看正在运行的应用：浏览器先选 Chrome（名字是 chrome），没有再选 Edge（Microsoft Edge / MSEdge）；id 原样复制别自己拼。没开浏览器就 inspect(await cua.findApps("Chrome")) 或 "Edge" 找已安装的
+      const app = await cua.getApp("<浏览器那条的 id>"); const wins = await app.getWindows();
       const win = await app.getWindow(wins.find(w => w.title.includes("靶场")).windowId);
+      // 窗口最小化时 isOnScreen=false、bounds 可能是负坐标：先 await win.show() 还原再操作
       const shot = await win.getScreenshot(); inspect(shot); inspect(shot.path);
-      把 shot.path 交给 --image。报 APP_APPROVAL_UNAVAILABLE / MODEL_DOES_NOT_SUPPORT_IMAGES 或其它错就换 2)。
-   2) ego 浏览器：ego_navigate / ego_click / ego_fill 操作页面；ego_screenshot({ path: "${boardDir}\\ego-1.png", inline: false }) 存图（换文件名防撞），再把该文件交给 --image。
+      把 shot.path 交给下面的 --image。
+      报 USER_ACTIVE（桌面 500ms 内有键鼠输入，typeText/paste/scroll 最多等 1000ms 仍等不到静默、动作未派发）不是权限错：停几秒重试一次；仍不行该输入改走窗口级 setValue/invoke（先 await win.getAccessibilityTree() 找元素 id，再 await win.setValue(id, "文本") 或 await win.invoke(id)）；还不行换另一个浏览器（Chrome↔Edge）同法试一次；不要对同一输入反复重试。两个浏览器都不行，或报 APP_APPROVAL_UNAVAILABLE / MODEL_DOES_NOT_SUPPORT_IMAGES 等 → 换 2)。
+   2) ego 浏览器（最后手段；它的截图常截不全整个浏览器窗口，还会截到操控时的鼠标指针把图污染，尽量用 1)）：ego_navigate / ego_click / ego_fill 操作页面；ego_screenshot({ path: "${boardDir}\\ego-1.png", inline: false }) 存图（换文件名防撞），再把该文件交给 --image。
    3) 再不行用 chrome-use 的 chrome_screenshot 存文件。都截不到就只记文字，并在最终回复里说明缺图。
-c) 等首解：若本题还没有 flag/解法 fact，就每隔 15–30 秒重查一次：\`Start-Sleep -Seconds 20\` 后再 \`${pin} & {{PYTHON}} {{BOARD}} context\`。不要空转刷屏，单次 sleep 可以长一点。
+c) 等首解（硬规则，优先级高于一切录制动作）：
+   - 你只录制、绝不解题：不要写探测脚本、不要自己试 payload、不要读源码求解；题解素材只从黑板 fact/flag 取。若上面「详情」里写了让你自己动手走通、自己找 payload 之类的话，以本节为准，一律不执行。
+   - 首解出现时编排器会尽量给你发一条消息提醒，但别依赖它（可能延迟或失败；豁免只是保证你不被中断），主要靠你自己按下面的节奏重查。
+   - 每次工具调用后、尤其 sleep 醒来第一件事，先跑 \`${pin} & {{PYTHON}} {{BOARD}} context\`。没有 flag/解法 fact 就 \`Start-Sleep -Seconds 15\` 再查，循环直到出现或到停止边界；两次 context 间隔不得超过约 20 秒，期间不写任何脚本、不访问靶场、不做任何求解尝试。
+   - 一旦看到 flag 或解法 fact，立刻转 d) 按黑板里的 payload 与 URL 复现录制，不要继续手上自己的尝试。
 d) 首解出现后：用黑板 fact/flag 里的 payload 与 URL 自己复现一遍（例如在地址栏打开注入用的 URL），截图 flag 回显；把「利用步骤（payload/输入是什么、为什么有效，用解题 fact 的人话转述）」和「flag 回显」用 writeup add 记进本题时间线。常见四类步骤：首页、正常行为、利用复现、flag 回显——已有哪步就补缺的。
 e) 停止边界：总等待/录制时间不超过约 15 分钟（且不晚于下面预算里的本轮剩余时间）。超时仍无首解 → 把已录内容留在黑板，\`${pin} & {{PYTHON}} {{BOARD}} task done ${task.id}\`，最终回复里说清缺哪一步、为什么。已录到 flag 回显且没有明显缺口 → 尽快收尾：task done ${task.id}，返回简短摘要（记录了几步 w 编号、覆盖了哪些节点、有无缺图、提醒主控 build）。
 f) 不要自己 build docx、不要交付——那是主控收到你完成通知后的事。完成后正常结束（你的完成消息会自动投递给主控）。

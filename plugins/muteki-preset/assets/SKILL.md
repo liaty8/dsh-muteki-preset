@@ -222,8 +222,8 @@ id 前缀：`f`=fact/observation、`d`=deadend、`g`=flag、`t`=task、`r`=revie
 
 **截图从哪来（按优先级，前一种不可用才换下一种）**
 
-1. **DSH 电脑操控（首选）**：工具 `cua_run_code`（程序里全局 `cua`）。`cua.listApps()` / `cua.getApp("<应用名或 id>")` → `await app.getWindows()` → `await app.getWindow(windowId)` → `await win.getScreenshot()` 得到 `shot`（`shot.path` 指向真实附件图片，另有 `width/height`）；`inspect(shot)` 给模型看，`inspect(shot.path)` 打路径。受委派子代理沿用根会话的应用授权——未授权会报 `APP_APPROVAL_UNAVAILABLE`，这时不要反复重试，换第 2 种（或让主控先在主会话里授权该应用）。
-2. **ego 浏览器（退回）**：`ego_navigate` / `ego_click` / `ego_fill` 操作页面；`ego_screenshot({ path: "<工作目录>\\.muteki-board\\ego-<名>.png", inline: false })` 把 PNG 存进黑板目录。
+1. **DSH 电脑操控（首选）**：工具 `cua_run_code`（程序里全局 `cua`）。`cua.listApps()` / `cua.getApp("<应用名或 id>")` → `await app.getWindows()` → `await app.getWindow(windowId)` → `await win.getScreenshot()` 得到 `shot`（`shot.path` 指向真实附件图片，另有 `width/height`）；`inspect(shot)` 给模型看，`inspect(shot.path)` 打路径。浏览器优先 **Chrome**（名字 `chrome`），没有再选 **Edge**（`Microsoft Edge` / `MSEdge`）；`listApps` 的 id 原样传给 `getApp`（别自己拼），没开浏览器用 `findApps("Chrome")` / `findApps("Edge")` 找已安装的。窗口最小化时 `isOnScreen=false`、bounds 可能是负坐标，先 `await win.show()` 还原。报 `USER_ACTIVE`（桌面 500ms 内有键鼠输入、`typeText`/`paste`/`scroll` 最多等 1000ms 仍等不到静默、动作未派发）**不是权限错**：停几秒重试一次；仍不行该输入改走窗口级 `win.setValue(id, "文本")` / `win.invoke(id)`（先 `await win.getAccessibilityTree()` 找元素 id）；还不行换另一个浏览器（Chrome↔Edge）同法试一次，不要对同一输入反复重试。两个浏览器都不行，或受委派子代理沿用根会话授权时未授权报 `APP_APPROVAL_UNAVAILABLE`（还有 `MODEL_DOES_NOT_SUPPORT_IMAGES`）——不要反复重试，换第 2 种（或让主控先在主会话里授权该应用）。
+2. **ego 浏览器（最后手段）**：`ego_navigate` / `ego_click` / `ego_fill` 操作页面；`ego_screenshot({ path: "<工作目录>\\.muteki-board\\ego-<名>.png", inline: false })` 把 PNG 存进黑板目录。注意 ego 截图常截不全整个浏览器窗口，还会截到操控时的鼠标指针把图污染——只在 CUA 不可用时才用。
 3. **chrome-use（再退回）**：`chrome_*` 工具操作 + `chrome_screenshot` 存文件。
 4. 都不可用 / 截图失败：照样 `writeup add` 只记文字，不要因为截不到图卡住做题。
 

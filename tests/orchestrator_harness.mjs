@@ -139,6 +139,7 @@ export async function createHarness(options = {}) {
     }
   };
 
+  const sentMessages = new Map();
   const subagents = {
     async startActivation(opts) {
       if (options.startError) throw new Error(options.startError);
@@ -196,6 +197,14 @@ export async function createHarness(options = {}) {
       if (options.interruptError) throw new Error(options.interruptError);
       record.interrupted = true;
       record.dispose();
+    },
+    async sendMessage(sender, targetId, content, opts) {
+      if (options.sendMessageError) throw new Error(options.sendMessageError);
+      const list = sentMessages.get(targetId) || [];
+      const item = { senderId: sender?.id, targetId, content, signal: opts?.signal, messageId: `msg-${list.length + 1}` };
+      list.push(item);
+      sentMessages.set(targetId, list);
+      return item.messageId;
     },
   };
 
@@ -275,6 +284,7 @@ export async function createHarness(options = {}) {
     events,
     logs,
     activations,
+    sentMessages,
     emit,
     board,
     call,
