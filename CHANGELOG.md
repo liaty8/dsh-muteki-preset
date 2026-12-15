@@ -10,6 +10,25 @@
 
 ---
 
+## [1.15.0] - 2026-12-15
+
+DSH 宿主 0.3.0-rc.2 兼容：路由 auth 策略、register disposer、connection.admit 围栏、宿主版本声明与派单 name 规则。
+
+### Changed
+
+- **工作台路由声明 `auth: "anonymous"`**：宿主 0.3 起每条路由有 auth 策略，缺省 `required`（要登录态 peer），无会话头的本机工具与自家 UI 会被 401/403（实机：未适配时无 Origin 401、`dsh-app://desktop` 403）。声明后由宿主按来源信任放行（回环/受信 Host、同 authority Origin、非 cross-site），跨站与 rebinding 仍被拒；旧宿主忽略此字段。
+- **`webServer.register` 的 disposer 由 `effect` 托管**：宿主 0.3 重复注册同路径会抛错（并被宿主 catch 成 400）；现在 web 平面重注入时先撤旧路由再注册，路径被别的插件占用只 warn，不让一条路由把整组注册带崩。
+- **跨域围栏改用 `connection.admit()`**：0.3 已移除 `requestRejection`；按「返回值带 rejection 即拒绝，否则放行」判定，旧宿主仍走 `requestRejection()`，两者都没有或抛异常 = 拒绝（fail closed）。
+- **宿主版本声明**：`engines.dsh` 与 `peerDependencies` 范围改为 `>=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0`（宿主 preflight 用 `includePrerelease` 校验，旧范围会让 bundle 整层被跳过）；工作台补 `@deepseek-ai/schemastery` peer。
+- **`muteki_dispatch` 的 `name` 先校验再认领 lane**：按宿主命名规则（小写字母开头、只含小写字母/数字/连字符、≤32、非 `lead`）在认领前校验；`startActivation` 失败（含宿主拒绝重名）时带 owner 释放刚认领的 lane，不留孤儿认领。
+
+### 回归
+
+- node 110（orchestrator 81 + workbench 24 + bootstrap 5）；Python 168。全部在 0.3.0-rc.2 宿主包上跑。新增：路由 auth 声明、admit 围栏三态、路由被占只 warn、effect 撤销路由、name 不合规不留认领、起子代理失败释放 lane。
+- 0.3 实机复验（面板读写、路由状态码、name 规则、工具面）发布时未回报；适配前的 401/403 现象与本地回归为依据。
+
+---
+
 ## [1.14.2] - 2026-12-13
 
 自主审查抓出的五项修复：按题隔离、文件路径安全、证据补绑、设置保存不丢键、跨域围栏补回环校验。
