@@ -1659,12 +1659,14 @@ test("writeup 开关: 默认关闭不注入；settings.json writeup=true 时 wor
     assert.ok(text.includes("cua_run_code"), "应优先提示 DSH 电脑操控");
     assert.ok(text.includes("APP_APPROVAL_UNAVAILABLE"), "应提示 CUA 未授权时退回");
     assert.ok(text.includes("Chrome") && text.includes("Edge"), "应写清浏览器优先级 Chrome → Edge");
+    assert.ok(text.includes("findApps") && text.includes("拉起") && text.includes("Ctrl+L"), "应说明浏览器没开时自己拉起 Chrome/Edge 并打开 URL");
     assert.ok(text.includes("USER_ACTIVE") && text.includes("setValue"), "应写清 USER_ACTIVE 的成因与应对");
     assert.ok(text.includes("截不全") && text.includes("鼠标指针"), "应提醒 ego 截图截不全/带指针");
     assert.ok(text.includes("ego_screenshot"), "应给出 ego 浏览器退回方案");
     assert.ok(text.includes(join(h.ws, ".muteki-board")), "ego 临时图路径应指向黑板目录");
     const rendered = h.tools.get("muteki_tick").output.render({}, tick).map((x) => x.text).join("\n");
     assert.ok(rendered.includes("写题模式已开"), "tick 返回应提示写题模式已开");
+    assert.ok(rendered.includes("detail 必带题目 URL"), "tick 返回应提示录制任务 detail 必带题目 URL");
 
     const out = await h.call("muteki_dispatch", { prompt: "第一步：打开登录页" });
     assert.equal(out.kind, "activation");
@@ -1757,6 +1759,8 @@ test("writeup 豁免: 首解只杀解题 worker，[writeup] 录制 worker 豁免
       assert.ok(wp.includes("硬规则，优先级高于一切录制动作") && wp.includes("绝不解题"), "录制 worker 应有等首解硬规则");
       assert.ok(!wp.includes("单次 sleep 可以长一点"), "旧的软要求应已删除");
       assert.ok(wp.includes("⚠️") && wp.includes("一律以"), "应有详情冲突兜底声明");
+      assert.ok(wp.includes("findApps") && wp.includes("拉起") && wp.includes("Ctrl+L"), "录制 worker 应说明浏览器没开时自己拉起 Chrome/Edge 并打开 URL");
+      assert.ok(wp.includes("题目 URL/入口") && wp.includes("任务详情"), "录制 worker 应说明从任务详情/黑板找题目 URL");
       const sp = solverRec.opts.prompt[0].text;
       assert.ok(sp.includes("你是 Muteki 蜂群的一名 Worker"), "solver 仍用普通提示词");
       assert.ok(sp.includes("若主控可能已切题"), "solver 提示词也补了钉题提示");

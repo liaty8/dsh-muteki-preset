@@ -1124,13 +1124,14 @@ export function apply(ctx, config) {
 - 什么时候记：到达关键页面（首页/登录框/上传点/回显或报错/拿到 flag 的那一页）。失败尝试不用逐条记。
 - 截图（真实窗口截图，不要伪造、不要抓前端贴文本；前一种真的不可用才换下一种）：
   1) DSH 电脑操控（首选，工具 cua_run_code，程序里全局 cua）：
-     inspect(await cua.listApps())   // 看正在运行的应用：浏览器先选 Chrome（名字是 chrome），没有再选 Edge（Microsoft Edge / MSEdge）；id 原样复制别自己拼。没开浏览器就 inspect(await cua.findApps("Chrome")) 或 "Edge" 找已安装的
-     const app = await cua.getApp("<浏览器那条的 id>"); const wins = await app.getWindows();
-     const win = await app.getWindow(wins.find(w => w.title.includes("靶场")).windowId);
-     // 窗口最小化时 isOnScreen=false、bounds 可能是负坐标：先 await win.show() 还原再操作
+     inspect(await cua.listApps())   // 看正在运行的应用：浏览器优先 Chrome（名字是 chrome），没有再选 Edge（Microsoft Edge / MSEdge）；id 原样复制别自己拼
+     // 列表里没有 Chrome/Edge（浏览器没开）：自己拉起——inspect(await cua.findApps("Chrome"))（没有再 "Edge"）→ 用返回的 id 走下面 getApp 启动（Chrome/Edge 已授权可直接拉起，等几秒再 getWindows）；一个拉不起来换另一个，两个都拉不起来才换 2)
+     const app = await cua.getApp("<浏览器那条 / findApps 返回的 id>"); const wins = await app.getWindows();
+     const win = await app.getWindow(wins.find(w => w.title.includes("<目标页标题关键字>")).windowId);
+     // 在地址栏（Ctrl+L）打开题目 URL 再截关键页面；窗口最小化时 isOnScreen=false、bounds 可能是负坐标：先 await win.show() 还原再操作
      const shot = await win.getScreenshot(); inspect(shot); inspect(shot.path);
      把 shot.path 交给下面的 --image。
-     报 USER_ACTIVE（桌面 500ms 内有键鼠输入，typeText/paste/scroll 最多等 1000ms 仍等不到静默、动作未派发）不是权限错：停几秒重试一次；仍不行该输入改走窗口级 setValue/invoke（先 await win.getAccessibilityTree() 找元素 id，再 await win.setValue(id, "文本") 或 await win.invoke(id)）；还不行换另一个浏览器（Chrome↔Edge）同法试一次；不要对同一输入反复重试。两个浏览器都不行，或报 APP_APPROVAL_UNAVAILABLE / MODEL_DOES_NOT_SUPPORT_IMAGES 等 → 换 2)。
+     报 USER_ACTIVE（桌面 500ms 内有键鼠输入，typeText/paste/scroll 最多等 1000ms 仍等不到静默、动作未派发）不是权限错：停几秒重试一次；仍不行该输入改走窗口级 setValue/invoke（先 await win.getAccessibilityTree() 找元素 id，再 await win.setValue(id, "文本") 或 await win.invoke(id)）；还不行换另一个浏览器（Chrome↔Edge）同法试一次；不要对同一输入反复重试。两个浏览器都拉不起/用不了，或报 APP_APPROVAL_UNAVAILABLE / MODEL_DOES_NOT_SUPPORT_IMAGES 等 → 换 2)。
   2) ego 浏览器（最后手段；它的截图常截不全整个浏览器窗口，还会截到操控时的鼠标指针把图污染，尽量用 1)）：ego_navigate / ego_click / ego_fill 操作页面；ego_screenshot({ path: "${boardDir}\\ego-1.png", inline: false }) 存图（换文件名防撞），再把该文件交给 --image。
   3) 再不行用 chrome-use 的 chrome_screenshot 存文件。都截不到就只记文字，别卡住做题（录制 worker 在最终回复里说明缺图）。
 - 记一步：\`{{PYTHON}} {{BOARD}} writeup add "<小标题>" "<人话说明：用了什么方法、在 URL/输入框填了什么、到了哪个页面、看到什么>" --image "<截图文件路径>" [--url "<页面URL>"] --challenge "${challenge || "default"}"\`
@@ -1139,7 +1140,7 @@ export function apply(ctx, config) {
   /** 工具返回里的写题模式提示（只在开关打开时出现，让主控知道收尾要拼 writeup）。 */
   const writeupHint = () =>
     writeupOn()
-      ? "\n写题模式已开：worker 会把关键步骤+截图记入 writeup 时间线（board.py writeup list 可看）；收尾用 board.py writeup build 生成带图的 Word 题解 writeup-<题>.docx（写法见 muteki-board 技能）。录制任务请以 [writeup] 开头建在队列里（如 `[writeup] 录制 Whois 题关键节点截图`，优先级 2，与解题任务同轮派出）：首解硬收束时它豁免、后台继续录，完成后主控收到通知再对旧题 build 并说「已交付」。"
+      ? "\n写题模式已开：worker 会把关键步骤+截图记入 writeup 时间线（board.py writeup list 可看）；收尾用 board.py writeup build 生成带图的 Word 题解 writeup-<题>.docx（写法见 muteki-board 技能）。录制任务请以 [writeup] 开头建在队列里（如 `[writeup] 录制 Whois 题关键节点截图`，优先级 2，detail 必带题目 URL/入口，与解题任务同轮派出）：首解硬收束时它豁免、后台继续录，完成后主控收到通知再对旧题 build 并说「已交付」。"
       : "";
 
   /** 任务角色：标题以 [writeup] 开头 → 专职录制 worker（首解收束豁免）；其余 solver。
@@ -1172,16 +1173,17 @@ export function apply(ctx, config) {
   以及收尾的 \`${pin} & {{PYTHON}} {{BOARD}} task done ${task.id}\`。
 
 ## 步骤
-a) 先看本题现状：\`${pin} & {{PYTHON}} {{BOARD}} context\` 看 fact/deadend/flag；\`${pin} & {{PYTHON}} {{BOARD}} writeup list\` 看已录了哪几步（w 编号/标题，已录的不要重复录）。已有 flag 或解法 fact → 直接按它复现录制；还没有 → 先把现在能录的录了（题目首页、正常查询/正常行为页面）。
+a) 先看本题现状：\`${pin} & {{PYTHON}} {{BOARD}} context\` 看 fact/deadend/flag；\`${pin} & {{PYTHON}} {{BOARD}} writeup list\` 看已录了哪几步（w 编号/标题，已录的不要重复录）。题目 URL/入口先在任务详情里找，其次从 context 的 fact/flag 里找；都没有就向主控（lead）发消息问入口，不要自己猜。已有 flag 或解法 fact → 直接按它复现录制；还没有 → 先把现在能录的录了（题目首页、正常查询/正常行为页面）。
 b) 关键节点要留下真实截图（不要伪造、不要抓前端贴文本），按优先级（前一种真的不可用才换下一种）：
    1) DSH 电脑操控（首选，工具 cua_run_code，程序里全局 cua）：
-      inspect(await cua.listApps())   // 看正在运行的应用：浏览器先选 Chrome（名字是 chrome），没有再选 Edge（Microsoft Edge / MSEdge）；id 原样复制别自己拼。没开浏览器就 inspect(await cua.findApps("Chrome")) 或 "Edge" 找已安装的
-      const app = await cua.getApp("<浏览器那条的 id>"); const wins = await app.getWindows();
-      const win = await app.getWindow(wins.find(w => w.title.includes("靶场")).windowId);
-      // 窗口最小化时 isOnScreen=false、bounds 可能是负坐标：先 await win.show() 还原再操作
+      inspect(await cua.listApps())   // 看正在运行的应用：浏览器优先 Chrome（名字是 chrome），没有再选 Edge（Microsoft Edge / MSEdge）；id 原样复制别自己拼
+      // 列表里没有 Chrome/Edge（浏览器没开）：自己拉起——inspect(await cua.findApps("Chrome"))（没有再 "Edge"）→ 用返回的 id 走下面 getApp 启动（Chrome/Edge 已授权可直接拉起，等几秒再 getWindows）；一个拉不起来换另一个，两个都拉不起来才换 2)
+      const app = await cua.getApp("<浏览器那条 / findApps 返回的 id>"); const wins = await app.getWindows();
+      const win = await app.getWindow(wins.find(w => w.title.includes("<目标页标题关键字>")).windowId);
+      // 在地址栏（Ctrl+L）打开题目 URL 再截关键页面；窗口最小化时 isOnScreen=false、bounds 可能是负坐标：先 await win.show() 还原再操作
       const shot = await win.getScreenshot(); inspect(shot); inspect(shot.path);
       把 shot.path 交给下面的 --image。
-      报 USER_ACTIVE（桌面 500ms 内有键鼠输入，typeText/paste/scroll 最多等 1000ms 仍等不到静默、动作未派发）不是权限错：停几秒重试一次；仍不行该输入改走窗口级 setValue/invoke（先 await win.getAccessibilityTree() 找元素 id，再 await win.setValue(id, "文本") 或 await win.invoke(id)）；还不行换另一个浏览器（Chrome↔Edge）同法试一次；不要对同一输入反复重试。两个浏览器都不行，或报 APP_APPROVAL_UNAVAILABLE / MODEL_DOES_NOT_SUPPORT_IMAGES 等 → 换 2)。
+      报 USER_ACTIVE（桌面 500ms 内有键鼠输入，typeText/paste/scroll 最多等 1000ms 仍等不到静默、动作未派发）不是权限错：停几秒重试一次；仍不行该输入改走窗口级 setValue/invoke（先 await win.getAccessibilityTree() 找元素 id，再 await win.setValue(id, "文本") 或 await win.invoke(id)）；还不行换另一个浏览器（Chrome↔Edge）同法试一次；不要对同一输入反复重试。两个浏览器都拉不起/用不了，或报 APP_APPROVAL_UNAVAILABLE / MODEL_DOES_NOT_SUPPORT_IMAGES 等 → 换 2)。
    2) ego 浏览器（最后手段；它的截图常截不全整个浏览器窗口，还会截到操控时的鼠标指针把图污染，尽量用 1)）：ego_navigate / ego_click / ego_fill 操作页面；ego_screenshot({ path: "${boardDir}\\ego-1.png", inline: false }) 存图（换文件名防撞），再把该文件交给 --image。
    3) 再不行用 chrome-use 的 chrome_screenshot 存文件。都截不到就只记文字，并在最终回复里说明缺图。
 c) 等首解（硬规则，优先级高于一切录制动作）：
