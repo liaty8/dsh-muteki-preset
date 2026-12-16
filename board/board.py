@@ -70,7 +70,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from xml.sax.saxutils import escape as _sax_escape
 
-__version__ = "1.15.0"
+__version__ = "1.16.0"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (

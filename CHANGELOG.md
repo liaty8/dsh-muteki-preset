@@ -10,6 +10,37 @@
 
 ---
 
+## [1.16.0] - 2026-12-16
+
+写题模式（Writeup 录制）：worker 边解题边在关键节点留真实截图与操作说明，收尾拼成带图 Word 题解；首解收束豁免录制 worker 并主动通知它；人主导单轮并发上限提到 4。
+
+### Added
+
+- **写题模式（工作台「Writeup 录制」开关，默认关）**：`settings.json` 布尔键 `writeup`（UI 托管、省略即收回，工作台 tip 同步）；开启后 `muteki_run` / `muteki_tick` / `muteki_dispatch` 派出的 worker 提示词追加「Writeup 录制」块（关键页面留真实截图 + 人话说明，用 `board.py writeup add` 记入时间线），返回附「写题模式已开」提示（bulk 批量模式共用题名，不追加）。
+- **`board.py writeup add/list/show/del/build`**：步骤存 `writeup_steps` 表（按题隔离，`read w<id>` 可读）；`--image` 可重复，按文件头识别 PNG/JPEG/WebP/GIF（CUA 附件无扩展名也能收）并复制进 `.muteki-board/writeup-<题>/img/w<id>-<slug>.<ext>`，黑板目录里的临时截图源复制后清掉；`build` 可反复重建。
+- **Word 题解成品（默认）**：`writeup build` 默认输出 `.muteki-board/writeup-<题>.docx`（纯标准库 zipfile + OOXML，无第三方依赖）——A4 版式，大标题居中，每步 Heading1「N. 标题」（导航窗格可见大纲），正文四号 14pt，支持 `行内代码` / 加粗 / 围栏代码块，截图按页宽内嵌居中（高图封顶 19cm），图下自动图注「图 N 标题」，文末 Flag 小节；`--format md` 或 `--out x.md` 保留 Markdown 版。
+- **专职录制 worker 与首解豁免**：标题以 `[writeup]` 开头（或 `muteki_dispatch role=writeup`）的任务按录制角色派发（`workerPromptWriteup`：只录制不解题、每条 board 命令用 `MUTEKI_CHALLENGE` 钉死本题、约 15 分钟停止边界）；首解硬收束只中断解题 worker，录制 worker 豁免继续后台跑（`flag-cancel` 留痕 `exempted`，其任务保持 claimed 不 reopen；用户中断不豁免），advice 改两段式交付（先报 flag / 开下一题、此时不说「已交付」；收到录制 worker 完成通知后 `writeup build --challenge <旧题>` 验证再交付）。
+- **首解豁免主动通知**：豁免时通过 `subagents.sendMessage`（steer）给录制 worker 发「首解已出：立即运行 board.py context 读取本题的 flag 与解法 fact，按它复现录制；不要再自己尝试解题。」；发送失败只记 `subagents.jsonl` 的 `flag-notify` 留痕，不影响豁免与收束。
+- **写题录制提示词加固**：等首解改为硬规则（只录制绝不解题、两次 `context` 间隔 ≤ 约 20 秒、等首解期间不写脚本不访问靶场）；加「详情与角色冲突以只负责录制为准」覆盖声明；录制任务 detail 必带题目 URL/入口（persona / `writeupHint` / 录制 worker 提示词）；截图指引细化（CUA 首选 Chrome→Edge、`listApps` 看不到浏览器时 `findApps` → `getApp` 自己拉起 → 地址栏 Ctrl+L 打开题目 URL、`isOnScreen` / `win.show()`、`USER_ACTIVE` 处置；ego 降为最后手段并标注截图截不全 / 鼠标指针污染）。
+
+### Changed
+
+- **人主导（attended）单轮并发上限 3 → 4**：`muteki_run` / `muteki_tick` 的 `limit` 上限提升到 4（默认仍 2），工具描述与文档同步。
+
+### Fixed
+
+- **首解后哨兵重复判同一 flag**：`alertFlags()` 同步 `watchBaseline`，`muteki_run` 已报的 flag 不会被哨兵下一拍当成新旗再收束一次（实机抓到重复 `flag-cancel`）。
+- **只读临时截图清理失败**：PowerShell `Copy-Item` 保留 CUA 附件只读属性导致 unlink `PermissionError` 被吞、`.muteki-board/` 残留 png；`_unlink_force` 先补写权限再删，附只读回归与旧版负向对照。
+- **`writeup build` 重复 URL 行**：正文里已写该步 URL 时不再额外输出 URL 行。
+- **敏感门禁误报 OOXML 命名空间**：`check_sensitive.py` 跳过 OOXML 命名空间 URL 内的 base64 规则命中（只豁免 URL 路径段）。
+
+### 回归
+
+- Python 180（含写题时间线、Word docx 生成、只读清理、OOXML 门禁等新增用例）；node 119（orchestrator 89 + workbench 25 + bootstrap 5）。orchestrator 的 bulk 补位时序用例在本机高负载下超时（改前插件同跑同样失败，属环境性），其余全部通过。
+- 实机验收：写题模式端到端（真实截图 + Word docx）、首解豁免录制 worker（不再自解、flag 后 ≤1.1s 收到 `flag-notify`、≤20s 内重读 context）、用户中断全收束（含录制 worker）、浏览器全关时 `findApps` → `getApp` 拉起 Chrome 并打开题目 URL 截图（sha256 与黑板归档一致）、`flag-cancel` 去重均通过。
+
+---
+
 ## [1.15.0] - 2026-12-15
 
 DSH 宿主 0.3.0-rc.2 兼容：路由 auth 策略、register disposer、connection.admit 围栏、宿主版本声明与派单 name 规则。
