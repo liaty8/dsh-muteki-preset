@@ -2113,7 +2113,7 @@ ${budgetLine(challenge, remainingMs)}
             `题 ${value.challenge} · cwd ${value.cwd}\n` +
             (value.dispatched.length
               ? `本轮派发 ${value.dispatched.length} 个任务：` +
-                value.dispatched.map((item) => `t${item.taskId}→${item.name}`).join("、")
+                value.dispatched.map((item) => `t${item.taskId}→${item.name}（${item.childId}）`).join("、")
               : "任务队列里没有可派发的 open 任务。") +
             writeupHint(),
         },
@@ -2302,6 +2302,11 @@ ${budgetLine(challenge, remainingMs)}
             (value.bulk ? "" : `，每轮上限 ${value.limit}`) +
             (value.bulk
               ? `\n批量模式：并发池 ${value.bulk.poolSize}（峰值 ${value.bulk.peakPool}），按题归属 flag ${value.bulk.solved} 个，重试耗尽放弃 ${value.bulk.dropped} 题`
+              : "") +
+            (value.dispatched && value.dispatched.length
+              ? "\n子代理 childId：" +
+                value.dispatched.slice(0, 20).map((item) => `t${item.taskId}→${item.name}（${item.childId}）`).join("、") +
+                (value.dispatched.length > 20 ? `… 等 ${value.dispatched.length} 个` : "")
               : "") +
             (value.flags.length ? `，本轮新 flag：${value.flags.join(", ")}` : "") +
             (value.waitedMs ? `，等令牌 ${Math.round(value.waitedMs / 1000)}s` : "") +

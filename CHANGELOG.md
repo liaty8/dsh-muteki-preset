@@ -30,7 +30,7 @@ DSH 0.4.0-rc.1 兼容 + 0.4 能力落地：worker 子预设（禁递归/省上�
 - **任务 lane**：`task add --lane <lane>`（`tasks.lane` 列，旧库自动迁移）；`dispatchTask` 派单前自动 claim（owner `parent.id#tN` 避免同主控续约冲突）、worker 结束自动 release，同 lane 任务串行；`task list` 文本/JSON 输出 lane。
 - **宿主并发容量容错**：新增 `capacityOf(parent)` 检查与 `ACTIVATION_LIMIT_REACHED` 结构化错误处理——bulk 满员等池内完成腾位、竞态抛错回收任务后等待重派；attended 等槽位（不超过 `max_minutes`，超时 `stoppedReason=capacity`）；`muteki_tick` 容量满本轮少派；`muteki_dispatch`/`muteki_review` 给友好错误并释放已认领 lane。
 - **认领回滚与孤儿回收**：claim 后 `startActivation` 失败（中断/重名/容量满）立即 `task reopen` + 释放 lane；tick 派出的 worker 结束未标 done 自动 reopen（run 轮间不自动 reopen，由 run `finally` 统一释放，避免重复重派饿死后面任务）；`muteki_run`/`muteki_tick` 开工先立即回收本会话 owner 名下、不在活跃列表里的孤儿 `claimed`（再跑 30 分钟 reclaim 兜底）。
-- **`muteki_continue`（续聊返工）**：`child_id` + `message`，用 `subagents.sendMessage` 续聊已有 worker（同一子会话上下文 / 冷恢复；运行中作为 steer），默认沿用上次 cwd/题名，受额度闸门与记账约束，消息自动带预算行与钉题纪律；用于 Review 返工、补充证据、写题补录。
+- **`muteki_continue`（续聊返工）**：`child_id` + `message`，用 `subagents.sendMessage` 续聊已有 worker（同一子会话上下文 / 冷恢复；运行中作为 steer），默认沿用上次 cwd/题名，受额度闸门与记账约束，消息自动带预算行与钉题纪律；用于 Review 返工、补充证据、写题补录；`muteki_tick`/`muteki_run` 返回摘要列出派发子代理的 childId 方便续聊。
 - **兼容性与功能回归**：`tests/test_bootstrap.mjs` 用宿主同款 `semver.satisfies(runtime, engines.dsh, { includePrerelease: true })` 校验两包在 0.4.0-rc.1 / 0.4.0-rc.2 / 0.4.0 / 0.3.0-rc.2 / 0.2.2-rc.3 通过、0.5.0-rc.0 不通过；`tests/test_bundle_sync.py` 新增 `test_dsh04_compat` 与 worker 子预设/persona 测试；`tests/test_board.py` 新增会话级当前题与任务 lane 4 例；`tests/test_orchestrator.mjs` 新增 v1.17.0 9 例（子预设/回落、bulk/attended/dispatch 容量、认领回滚、孤儿回收/自动 reopen、lane 串行、会话隔离、token 计量、续聊）；`tests/test_workbench.mjs` 新增前端结构测试。
 
 ### Fixed
