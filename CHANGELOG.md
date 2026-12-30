@@ -42,7 +42,7 @@ DSH 0.4.0-rc.1 兼容 + 0.4 能力落地：worker 子预设（禁递归/省上�
 
 - Python 186（含新增 4 例会话/lane 测试、1 例 worker 子预设/persona 测试与既有写题/docx 等）；node 130（orchestrator 98 + workbench 26 + bootstrap 6），均在 0.4.0-rc.1 宿主包上跑。orchestrator 的 bulk 补位时序用例在高负载下偶发超时（改前插件同样，属环境性）。
 - 0.4.0-rc.1 宿主启动核验：临时 profile 下手动安装与 bundle 两条路径的 web 运行时均启动成功，`agentPresets` 里 `muteki` 为 `broken: false`，composition 23/22 个模块、无 leaked services；bundle 路径 bootstrap 在临时 DSH_HOME 正常铺设技能与 config。
-- 0.4.0-rc.1 实机（DSH Desktop 完整重启，live 手动安装 profile）：1.17.0 适配阶段验收通过——预设加载正常、`muteki_*` 工具齐全、黑板/证据捕获生效、真实派单冒烟与工作台页签/设置/账本快照渲染正常；本次新增的 worker 子预设/容量/token 计量/续聊等实机复验见 release 说明。
+- 0.4.0-rc.1 实机完整验收（DSH Desktop 完整重启，live 手动安装 profile）：预设加载正常、六个 `muteki_*` 工具齐全、无加载失败；黑板/证据捕获与真实派单冒烟通过（任务 done + 完成通知）；`costs.json` 记到 `basis: token-usage` 且 `subagents.jsonl` 有 `worker-cost`（带 tokens）；`muteki_continue` 冷唤醒同一 childId 回复 `CONTINUE_OK` 并按 token-usage 记账；工作台人主导不显示强度档位、切靶场批量显示三档、无账本快照栏与计价货币选项、账本机制（totals.json）继续增长。
 
 ---
 
