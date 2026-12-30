@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.2.2--rc.3-blue">
+  <img alt="DSH" src="https://img.shields.io/badge/DSH-0.2.2--rc.3%2B%20%7C%200.3.x%20%7C%200.4.x-blue">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3776AB">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
@@ -270,14 +270,14 @@ board.py context --all     # 跨题审计
 
 ### 前置条件
 
-- DeepSeek Harness **≥ 0.2.2-rc.3**（使用 `@deepseek-ai/dsh-agent-preset` 与 `@deepseek-ai/dsh-tools`）；
+- DeepSeek Harness **0.2.2 系列 ≥ rc.3 / 0.3.x / 0.4.x**（使用 `@deepseek-ai/dsh-agent-preset` 与 `@deepseek-ai/dsh-tools`；0.4.0-rc.1 上已验证预设挂载）；
 - Python **3.10+**（`board.py` 只用标准库）；
 - 可选：[Claude Code CLI](https://code.claude.com/docs)（只有想用 `muteki_cli` 跨引擎异构时才需要）；
 - 可选：`git`（从本仓库克隆）。
 
 ### 兼容性说明（重要）
 
-- 本预设按 **DSH 0.2.2-rc.3** 编成：`tool-agent-team` 行**必须 `disabled: true`**（rc.3 未发布 `agent-team` 包，缺 `agentTeams` 服务会让整个 muteki 预设「加载失败」）。模板已默认禁用；升级到含 agent-team 的 DSH 版本后可删掉该行。
+- **DSH 0.4 适配**：0.4 移除了 workflow 与 Ralph 工具（`@deepseek-ai/dsh-workflow-ptc` / `@deepseek-ai/dsh-tool-workflow` / `@deepseek-ai/dsh-tool-ralph` 不再随 0.4 发布）。预设模板已删掉这三行，并把 `tool-subagent-control` / `tool-subagent` / `tool-subagent-fork` / `muteki-orchestrator` 从旧的 `delegation`（`isolate: workflowEngine`）组改成与 0.4 内置预设一致的平铺行。`engines.dsh` 声明为 `>=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0 || >=0.4.0-rc.0 <0.5.0-0`（0.4.0-rc.1 上已验证预设挂载），旧宿主 0.2.2 / 0.3.x 仍可用。`tool-agent-team` 行保持 `disabled: true`（缺 `agentTeams` 服务会让整个预设「加载失败」）。
 - `muteki-orchestrator` 手动安装时用 **相对路径** `./muteki-orchestrator.mjs` 挂载，文件放 profile 根目录。**不要放 `node_modules`**：插件管理器会显示「已安装，未生效」，且 `pnpm install` 会把它移到 `node_modules\.ignored`。market 路径（`muteki-preset` bundle）不受此限：它用包导出名 `muteki-preset/orchestrator` 挂载，本来就住在 `node_modules` 里。
 - 如果插件页仍显示「已安装，未生效」：那是插件管理器对「未声明 `dsh.bundle` 的普通依赖」的分类提示；只要预设能加载、会话里有 `muteki_*` 工具，功能就是正常的。
 

@@ -60,10 +60,10 @@ headless（无 webServer）时服务端静默不注册，不影响做题。
 
 **market 路径**：市场安装 `muteki-workbench`（+ `muteki-preset` 得完整预设），**完整重启 DSH Desktop**。
 
-**宿主要求**：DSH **0.2.2 系列 ≥ rc.3**（已在 rc.3 / rc.5 实机验证）。`package.json` 的
-`peerDependencies` 已按市场规范声明 `>=0.2.2-rc.3 <0.2.3-0`（比较符带预发布标签，rc 构建不会被
-node-semver 静默排除）；四个宿主包：`dsh-api-session-controller`、`dsh-client-ui-sidebar-right`、
-`dsh-client-ui-subagent`、`dsh-host-webserver`。
+**宿主要求**：DSH **0.2.2 系列 ≥ rc.3 / 0.3.x / 0.4.x**（0.2.2 rc.3/rc.5、0.3 实机验证；0.4.0-rc.1 已验证包可加载）。`package.json` 的
+`engines.dsh` 声明 `>=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0 || >=0.4.0-rc.0 <0.5.0-0`（比较符带预发布标签，rc 构建不会被
+node-semver 静默排除；`peerDependencies` 同步覆盖四个宿主包：`dsh-api-session-controller`、`dsh-client-ui-sidebar-right`、
+`dsh-client-ui-subagent`、`dsh-host-webserver`）。
 
 `install.ps1` 会自动四步：包复制到 `<profile>/muteki-workbench-pkg/`、junction 到
 `node_modules/muteki-workbench`、profile `package.json` 声明 `file:./muteki-workbench-pkg` 依赖、

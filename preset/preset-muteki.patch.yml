@@ -86,57 +86,40 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-          - id: delegation
-            name: cordis:group
-            group: true
-            isolate:
-              workflowEngine: true
+          - id: tool-subagent-control
+            name: '@deepseek-ai/dsh-tool-subagent-control'
             config:
-              - id: tool-subagent-control
-                name: '@deepseek-ai/dsh-tool-subagent-control'
-                config:
-                  interrupt: false
-              - id: tool-subagent
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: spawn
-                  toolName: subagent
-                  modelSelection: true
-                  modelDiscovery: true
-              - id: tool-subagent-fork
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: fork
-                  toolName: subagent_fork
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
-              - id: tool-ralph
-                name: '@deepseek-ai/dsh-tool-ralph'
-                config:
-                  subagentProvider: spawn
-                  maxRounds: 64
-              - id: muteki-orchestrator
-                name: ./muteki-orchestrator.mjs
-                config:
-                  python: '{{PYTHON}}'
-                  boardPy: '{{BOARD_PY}}'
-                  storageDir: '{{STORAGE_DIR}}'
-                  mode: attended   # 人主导做题（额度宽、给突发、令牌不足会等）；无人值守 / 定时任务改 unattended；批量靶场改 bulk（tier lite/standard/max）
-                  # 额度字段省略即用 mode 预设：
-                  #   attended   令牌桶 60、回填 40 次/h、onQuota wait（最多 10 分钟）、$15/h、整题 300 次 / $50、停滞 5 轮
-                  #   unattended 令牌桶 12、回填 12 次/h、onQuota stop、$5/h、整题 100 次 / $15、停滞 3 轮
-                  # 要覆盖就显式写 burstRuns / maxRunsPerHour / onQuota / maxWaitMinutes / stagnationLimit /
-                  #             maxCostUsdPerHour / maxRunsPerChallenge / maxCostUsdPerChallenge
-                  # 成本口径：workerUsdPerMinute（默认 0.1，按墙钟估 DSH 子代理）、
-                  #           estimateToActual（默认 0.1）、costBasis（estimate | actual）
-                  hardCancelOnFlag: true   # v6: 首解后立即 interrupt 其余子代理
-                  claudeBin: '{{CLAUDE_BIN}}'
-                  claudeConfigDir: '{{CLAUDE_CONFIG_DIR}}'
-                  enabled: true
+              interrupt: false
+          - id: tool-subagent
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: spawn
+              toolName: subagent
+              modelSelection: true
+              modelDiscovery: true
+          - id: tool-subagent-fork
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: fork
+              toolName: subagent_fork
+          - id: muteki-orchestrator
+            name: ./muteki-orchestrator.mjs
+            config:
+              python: '{{PYTHON}}'
+              boardPy: '{{BOARD_PY}}'
+              storageDir: '{{STORAGE_DIR}}'
+              mode: attended   # 人主导做题（额度宽、给突发、令牌不足会等）；无人值守 / 定时任务改 unattended；批量靶场改 bulk（tier lite/standard/max）
+              # 额度字段省略即用 mode 预设：
+              #   attended   令牌桶 60、回填 40 次/h、onQuota wait（最多 10 分钟）、$15/h、整题 300 次 / $50、停滞 5 轮
+              #   unattended 令牌桶 12、回填 12 次/h、onQuota stop、$5/h、整题 100 次 / $15、停滞 3 轮
+              # 要覆盖就显式写 burstRuns / maxRunsPerHour / onQuota / maxWaitMinutes / stagnationLimit /
+              #             maxCostUsdPerHour / maxRunsPerChallenge / maxCostUsdPerChallenge
+              # 成本口径：workerUsdPerMinute（默认 0.1，按墙钟估 DSH 子代理）、
+              #           estimateToActual（默认 0.1）、costBasis（estimate | actual）
+              hardCancelOnFlag: true   # v6: 首解后立即 interrupt 其余子代理
+              claudeBin: '{{CLAUDE_BIN}}'
+              claudeConfigDir: '{{CLAUDE_CONFIG_DIR}}'
+              enabled: true
           - id: tool-agent-team
             name: '@deepseek-ai/dsh-tool-agent-team'
             disabled: true   # DSH 0.2.2-rc.3 未发布 agent-team 包，缺 agentTeams 服务会让整个 muteki 预设「加载失败」

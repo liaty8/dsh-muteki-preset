@@ -56,6 +56,22 @@ function cleanup(s) {
 const skillDir = (s) => join(s.dsh, "skills", "muteki-board");
 const configFile = (s) => join(s.home, ".dsh-muteki", "config.json");
 
+test("compat: 两个包的 engines.dsh 在 DSH 0.4.0-rc.1 上满足宿主门禁（includePrerelease）", { skip: SKIP_REASON }, async () => {
+  // 宿主 @deepseek-ai/dsh-app-boot 的判定等价于 semver.satisfies(rt, engines.dsh, { includePrerelease: true })，
+  // 且 engines.dsh 存在时单独决定准入（忽略 peerDependencies）。
+  const { createRequire } = await import("node:module");
+  const semver = createRequire(join(NODE_MODULES, "noop.js"))("semver");
+  for (const rel of ["../plugins/muteki-preset/package.json", "../plugins/muteki-workbench/package.json"]) {
+    const manifest = JSON.parse(readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8"));
+    const range = manifest.engines?.dsh;
+    assert.ok(typeof range === "string" && range.length > 0, `${manifest.name} 应有 engines.dsh`);
+    for (const runtime of ["0.4.0-rc.1", "0.4.0-rc.2", "0.4.0", "0.3.0-rc.2", "0.2.2-rc.3"]) {
+      assert.equal(semver.satisfies(runtime, range, { includePrerelease: true }), true, `${manifest.name} 在 DSH ${runtime} 应兼容`);
+    }
+    assert.equal(semver.satisfies("0.5.0-rc.0", range, { includePrerelease: true }), false, `${manifest.name} 不应宣称兼容 0.5`);
+  }
+});
+
 test("bootstrap: 全新环境铺设技能 + config.json（占位符回填默认路径）", { skip: SKIP_REASON }, () => {
   const s = setup();
   try {

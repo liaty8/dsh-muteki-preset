@@ -34,8 +34,26 @@ class TestBundleSync(unittest.TestCase):
         self.assertIn("id: preset-muteki", patch)
         self.assertNotIn("./muteki-orchestrator.mjs", patch)
         self.assertNotIn("./muteki-core.mjs", patch)
+        # DSH 0.4 移除了 workflow / Ralph 工具，预设不能再引用（否则整只预设在 0.4 上加载失败）
+        for removed in ("dsh-workflow-ptc", "dsh-tool-workflow", "dsh-tool-ralph", "workflowEngine"):
+            self.assertNotIn(removed, patch, f"DSH 0.4 已移除 {removed}，预设不应再引用")
+        self.assertIn("id: tool-subagent-control", patch)
+        self.assertIn("id: tool-subagent-fork", patch)
+        self.assertIn("id: muteki-orchestrator", patch)
         for placeholder in ("{{PYTHON}}", "{{BOARD_PY}}", "{{STORAGE_DIR}}", "{{CLAUDE_BIN}}", "{{CLAUDE_CONFIG_DIR}}"):
             self.assertNotIn(placeholder, patch, f"bundle patch 不应含安装期占位符 {placeholder}")
+
+    def test_dsh04_compat(self):
+        for rel in ("plugins/muteki-preset/package.json", "plugins/muteki-workbench/package.json"):
+            pkg = json.loads((ROOT / rel).read_text(encoding="utf-8"))
+            eng = pkg["engines"]["dsh"]
+            self.assertIn(">=0.4.0-rc.0 <0.5.0-0", eng, f"{rel} 的 engines.dsh 应覆盖 0.4.x")
+            peers = pkg.get("peerDependencies", {})
+            self.assertNotIn("@deepseek-ai/dsh-workflow-ptc", peers)
+            self.assertNotIn("@deepseek-ai/dsh-tool-ralph", peers)
+            for name, rng in peers.items():
+                if name.startswith("@deepseek-ai/dsh"):
+                    self.assertIn(">=0.4.0-rc.0 <0.5.0-0", rng, f"{rel} peer {name} 应覆盖 0.4.x")
 
     def test_persona_has_no_install_placeholders(self):
         # persona 命令行走技能引用（两条安装路径统一），不再依赖安装期路径替换

@@ -31,10 +31,10 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-api-session-controller": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0",
-    "@deepseek-ai/dsh-client-ui-sidebar-right": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0",
-    "@deepseek-ai/dsh-client-ui-subagent": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0",
-    "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0",
+    "@deepseek-ai/dsh-api-session-controller": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0 || >=0.4.0-rc.0 <0.5.0-0",
+    "@deepseek-ai/dsh-client-ui-sidebar-right": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0 || >=0.4.0-rc.0 <0.5.0-0",
+    "@deepseek-ai/dsh-client-ui-subagent": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0 || >=0.4.0-rc.0 <0.5.0-0",
+    "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0 || >=0.4.0-rc.0 <0.5.0-0",
     "@deepseek-ai/schemastery": "^3.18.2"
   },
   "keywords": [
@@ -45,6 +45,6 @@
     "workbench"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0"
+    "dsh": ">=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0 || >=0.4.0-rc.0 <0.5.0-0"
   }
 }

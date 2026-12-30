@@ -32,7 +32,7 @@ orchestrator/core 与手动安装路径共用同一份源文件（`scripts/sync_
 - bootstrap 只写技能文件与缺失的 config.json；绝不触碰 `board.db`、`artifacts/`、`settings.json`、`flags.jsonl`。
 - 同版本内重复启动不重写技能文件（版本戳 `.muteki-preset-version`），用户手工修改不会被冲掉；包升级才重新生成。
 - 铺设失败只 warn 不抛错，不拖垮 profile 启动。
-- 宿主版本要求见 `package.json` 的 `peerDependencies`（0.2.2-rc.3 ≤ host < 0.2.3）。
+- 宿主版本要求见 `package.json` 的 `engines.dsh`：`>=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0 || >=0.4.0-rc.0 <0.5.0-0`（`engines.dsh` 单独决定宿主准入；0.4.0-rc.1 已验证预设挂载）。DSH 0.4 移除了 workflow / Ralph 工具，本包预设模板已去掉对应行，`peerDependencies` 也同步去掉了 `dsh-workflow-ptc` / `dsh-tool-ralph`。
 
 ## 回归
 
