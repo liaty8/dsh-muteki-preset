@@ -10,6 +10,28 @@
 
 ---
 
+## [1.17.0] - 2026-12-30
+
+DSH 0.4.0-rc.1 兼容：预设去掉 0.4 已移除的 workflow / Ralph 工具行并平铺子代理工具，两个包的 `engines.dsh` 与 peer 范围覆盖 0.4.x；0.4.0-rc.1 实机验证通过。
+
+### Changed
+
+- **预设模板适配 DSH 0.4**：0.4 移除了 workflow 与 Ralph 工具（`@deepseek-ai/dsh-tool-workflow` 包不再存在，旧预设模板在 0.4 上会整个加载失败）。`preset/preset-muteki.patch.yml` 删掉 `workflow-ptc` / `tool-workflow` / `tool-ralph` 三行，并把 `tool-subagent-control` / `tool-subagent` / `tool-subagent-fork` / `muteki-orchestrator` 从旧的 `delegation`（`isolate: workflowEngine`）组改为与 0.4 内置预设一致的平铺行；`tool-agent-team` 保持 `disabled: true`。
+- **宿主版本声明**：`muteki-preset`、`muteki-workbench` 的 `engines.dsh` 与全部 dsh peer 范围扩展为 `>=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0 || >=0.4.0-rc.0 <0.5.0-0`；`muteki-preset` 的 `peerDependencies` 去掉 0.4 已移除的 `@deepseek-ai/dsh-workflow-ptc` / `@deepseek-ai/dsh-tool-ralph`。
+- **bundle patch 重新生成**：`muteki-preset/cordis.patch.yml` 由 `scripts/sync_bundle.py` 按新模板重生成，不再引用已移除的 workflow / Ralph 插件。
+
+### Added
+
+- **兼容性回归**：`tests/test_bootstrap.mjs` 用宿主同款 `semver.satisfies(runtime, engines.dsh, { includePrerelease: true })` 校验两包在 0.4.0-rc.1 / 0.4.0-rc.2 / 0.4.0 / 0.3.0-rc.2 / 0.2.2-rc.3 均通过、0.5.0-rc.0 不通过；`tests/test_bundle_sync.py` 新增 `test_dsh04_compat`，并断言 bundle patch 不含 `dsh-workflow-ptc` / `dsh-tool-workflow` / `dsh-tool-ralph` / `workflowEngine`。
+
+### 回归
+
+- Python 181（含新增 `test_dsh04_compat`）；node 120（orchestrator 89 + workbench 25 + bootstrap 6），均在 0.4.0-rc.1 宿主包上通过。orchestrator 的 bulk 补位时序用例在本机高负载下超时一次（改前插件同跑同样失败，属环境性），重跑 89/89 通过。
+- 0.4.0-rc.1 宿主启动核验：临时 profile 下手动安装与 bundle 两条路径的 web 运行时均启动成功，`agentPresets` 里 `muteki` 为 `broken: false`，composition 23/22 个模块、无 leaked services；bundle 路径 bootstrap 在临时 DSH_HOME 正常铺设技能与 config。
+- 0.4.0-rc.1 实机（DSH Desktop 完整重启，live 手动安装 profile）：「Muteki 蜂群」预设加载正常、5 个 `muteki_*` 工具齐全；黑板与证据捕获生效（pwsh 探针 → `artifact list` 新 a-id 含探针文本）；真实派单冒烟 `muteki_run` 正常返回 `empty`、任务 done、`subagents.jsonl` 记到 start / end(completed)、新证据入库；工作台页签与设置/账本快照正常渲染（`demo-dsh04-20261230` 派单 1 条入账）。
+
+---
+
 ## [1.16.0] - 2026-12-16
 
 写题模式（Writeup 录制）：worker 边解题边在关键节点留真实截图与操作说明，收尾拼成带图 Word 题解；首解收束豁免录制 worker 并主动通知它；人主导单轮并发上限提到 4。
