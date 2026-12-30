@@ -1545,5 +1545,90 @@ class TestWriteupDocx(BoardCase):
         self.assertTrue((self.db.parent / "writeup-t-wu-docx-out.md").is_file())
 
 
+class TestSessionChallengeAndTaskLane(BoardCase):
+    """v1.17.0：会话级当前题隔离 + 任务可选 lane。"""
+
+    def board_as(self, sid: str, *args: str, expect: int | None = 0):
+        env = {k: v for k, v in self.env.items() if k not in ("MUTEKI_CHALLENGE", "MUTEKI_SESSION_ID")}
+        env["DSH_SESSION_ID"] = sid
+        proc = subprocess.run(
+            [sys.executable, str(BOARD_PY), *args],
+            cwd=str(self.root),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if expect is not None:
+            self.assertEqual(proc.returncode, expect, msg=f"{args} rc={proc.returncode}\n{proc.stdout}\n{proc.stderr}")
+        return proc
+
+    def test_use_is_session_scoped(self) -> None:
+        self.board_as("sess-a", "use", "alpha")
+        self.board_as("sess-b", "use", "beta")
+        self.assertEqual(self.board_as("sess-a", "current").stdout.strip(), "alpha")
+        self.assertEqual(self.board_as("sess-b", "current").stdout.strip(), "beta")
+        # 无会话环境的手动 CLI 读到全局兜底（最后一次 use）
+        self.assertEqual(self.board("current").stdout.strip(), "beta")
+        # 各会话的 task 写入各自题，互不可见
+        self.board_as("sess-a", "task", "add", "A 的任务")
+        self.board_as("sess-b", "task", "add", "B 的任务")
+        a_list = self.board_as("sess-a", "task", "list").stdout
+        b_list = self.board_as("sess-b", "task", "list").stdout
+        self.assertIn("A 的任务", a_list)
+        self.assertNotIn("B 的任务", a_list)
+        self.assertIn("B 的任务", b_list)
+        self.assertNotIn("A 的任务", b_list)
+
+    def test_worker_pin_overrides_session_key(self) -> None:
+        self.board_as("sess-a", "use", "alpha")
+        self.board_as("sess-b", "use", "beta")
+        # worker shell：子会话 id 自己的 key 不存在，但 MUTEKI_CHALLENGE 钉死 alpha
+        env = {k: v for k, v in self.env.items() if k not in ("DSH_SESSION_ID", "MUTEKI_SESSION_ID")}
+        env["DSH_SESSION_ID"] = "child-worker-1"
+        env["MUTEKI_CHALLENGE"] = "alpha"
+        proc = subprocess.run(
+            [sys.executable, str(BOARD_PY), "fact", "worker 结论", "来自 worker"],
+            cwd=str(self.root), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        # 全局当前题是 beta，但 worker 钉的是 alpha：不应写进 beta
+        self.assertNotIn("worker 结论", self.board_as("sess-b", "fact", "list").stdout)
+        self.assertIn("worker 结论", self.board_as("sess-a", "fact", "list").stdout)
+
+    def test_task_lane_add_list_json(self) -> None:
+        self.board("use", "t-lane")
+        proc = self.board("task", "add", "打 API", "--priority", "3", "--lane", "api-1")
+        self.assertIn("lane=api-1", proc.stdout)
+        rows = self.board("task", "list", "--status", "open", "--json").stdout
+        import json
+        data = json.loads(rows)
+        self.assertEqual(data[0]["lane"], "api-1")
+        text = self.board("task", "list", "--status", "open").stdout
+        self.assertIn("lane=api-1", text)
+
+    def test_old_tasks_table_migrates_lane_column(self) -> None:
+        self.db.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(self.db))
+        con.execute(
+            "CREATE TABLE tasks (id INTEGER PRIMARY KEY, challenge TEXT NOT NULL DEFAULT 'default', "
+            "title TEXT NOT NULL, detail TEXT, status TEXT NOT NULL DEFAULT 'open', owner TEXT, "
+            "priority INTEGER NOT NULL DEFAULT 2, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        con.execute(
+            "INSERT INTO tasks (challenge, title, status, priority, created_at, updated_at) "
+            "VALUES ('default', '旧任务', 'open', 2, '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
+        )
+        con.commit()
+        con.close()
+        self.board("task", "list", "--status", "open")
+        cols = {row[1] for row in self.query("PRAGMA table_info(tasks)")}
+        self.assertIn("lane", cols)
+        self.board("task", "add", "新任务", "--lane", "x1")
+        row = self.query("SELECT lane FROM tasks WHERE title='新任务'")[0]
+        self.assertEqual(row[0], "x1")
+
+
 if __name__ == "__main__":
     unittest.main()

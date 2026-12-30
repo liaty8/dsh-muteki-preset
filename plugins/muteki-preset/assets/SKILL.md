@@ -45,12 +45,13 @@ DSH 里的 `muteki-core` 插件会监听每一次真实工具调用，把「工�
 
 - 开工先切题：`board.py use web-8080`（题名自取，如 `web-8080`、`pwn-heap-1`）；
 - 查看当前题：`board.py current`；
+- **会话级当前题**：`use` 写入的是本会话自己的当前题（`DSH_SESSION_ID` / 编排器传入的 `MUTEKI_SESSION_ID`），并更新全局键兜底；多个会话共用同一工作区时互不串题。没有会话环境变量的手动 CLI 读全局键。
 - 跨题回看：`context --all` / `task list --all` / `review list --all` / `stats --all`；
 - **归属迁移**：旧题或 `legacy` 里属于本题的记录用 `adopt` 迁过来（默认迁到当前题，`--challenge` 指定目标）。
   当前题为空而其他题有数据时，`context` 顶部会给出提示与迁移命令，避免已解出的成果「看起来消失了」。
 - `muteki_run` 开工前会自动 `use` 到本轮题名（`challenge` 参数可指定，省略则生成 `run-<时间戳>`），并且只把「开工之后新出现的 flag」当作首解。
 
-环境变量 `MUTEKI_CHALLENGE` 可覆盖当前题名（优先级高于数据库里的 meta）。
+环境变量 `MUTEKI_CHALLENGE` 可覆盖当前题名（优先级最高）。**worker 的 shell 工具带的是子会话自己的 `DSH_SESSION_ID`，不能依赖「当前题」**：所有 worker 提示词都要求每条 `board.py` 命令先 `$env:MUTEKI_CHALLENGE='<题名>';`（或带 `--challenge`），绝对不要运行 `board.py use`。
 
 ## 任务队列（意图）
 
@@ -65,9 +66,11 @@ DSH 里的 `muteki-core` 插件会监听每一次真实工具调用，把「工�
 
 priority：1 低 / 2 中 / 3 高。`task claim` 只在 open 状态成功，抢不到直接报错，不要重试同一任务。
 
-被用户中断、子代理已经不在了，任务却还卡在 `claimed` 时，用 `task reopen <id>` 或 `task reclaim --minutes 30` 把它们释放回 `open`。`muteki_run` / `muteki_tick` 开工时会自动先跑一次 `task reclaim --minutes 30`；`muteki_run` 正常/异常结束时还会自动释放本轮没做完的任务。手动 `muteki_dispatch` 等其它场景仍可按上面命令手动释放。
+`task add ... --lane <lane>`（可选）：这条任务派单时编排器会先自动认领该 lane（同 lane 已被占用就跳过本任务、保持 open），worker 结束自动 release；适合「同一目标同时只允许一个执行者」的互斥任务。
 
-## 派子代理（muteki_run / muteki_tick / muteki_dispatch / muteki_review / muteki_cli）
+被用户中断、子代理已经不在了，任务却还卡在 `claimed` 时，用 `task reopen <id>` 或 `task reclaim --minutes 30` 把它们释放回 `open`。`muteki_run` / `muteki_tick` 开工时会自动：① 把本会话 owner 名下、但不在本进程活跃 worker 列表里的 claimed 任务立即 `reopen`（孤儿认领回收）；② 再跑一次 `task reclaim --minutes 30`（老任务兜底）。worker 认领任务后若启动失败会自动 reopen 并释放 lane；attended/tick 派出的 worker 结束时若没标 `done` 也会自动 reopen（`muteki_run` 正常/异常结束时同样释放本轮没做完的任务）。bulk 仍按重试逻辑（未 done 重试一次后 drop）。
+
+## 派子代理（muteki_run / muteki_tick / muteki_dispatch / muteki_review / muteki_cli / muteki_continue）
 
 **开局门槛**：拿到新题先 `board.py use <题名>` 切到干净题，再 `task add` 拆成至少 2 条有界 Step，然后 `muteki_run`；不要绕过队列自己单干到结束（只有队列空、收尾核对时可以自己做）。`muteki_run` 会自动切题并只认「开工后新出现的 flag」，所以上一题残留的 flag 不会让它一开工就误停。
 
@@ -75,7 +78,7 @@ priority：1 低 / 2 中 / 3 高。`task claim` 只在 open 状态成功，抢�
 
 返回值要看这几个字段：
 
-- `stoppedReason`：`empty` / `flag` / `timeout` / `budget` / `rounds` / `stagnation`；
+- `stoppedReason`：`empty` / `flag` / `timeout` / `budget` / `rounds` / `stagnation` / `interrupted` / `capacity`；
 - `quota.limitHit`：命中哪条闸（`tokens` / `costPerHour` / `runsPerChallenge` / `costPerChallenge`）；`quota.costBasis`：成本口径（`estimate` / `actual`）；
 - `resumeAt`：下一个令牌回填的时刻；`waitedMs`：本轮等过多久；
 - `stagnantRounds`：连续几轮没有新增带证据 fact / flag；
@@ -90,7 +93,11 @@ priority：1 低 / 2 中 / 3 高。`task claim` 只在 open 状态成功，抢�
 
 **停滞熔断**：进展只认「新增带证据的 fact」或「新增 flag」，observation 与 deadend 不算。连续 `stagnationLimit` 轮（attended 5 / unattended 3，0=关闭）无进展会写一条 `review --kind gap` 并停下等人换思路——**这时不要原样重跑，先 `review list --status open` 看意见**，再决定换方向、换入口还是换 `muteki_cli` 异构打一遍。注意前提是队列里有足够任务：每轮只取 `limit` 条，**队列先空会先以 `empty` 停止**，所以只放 3 条任务时看不到 5 轮停滞。
 
-`muteki_tick` 只驱动一轮调度：开工先回收卡在 claimed 的任务（与 `muteki_run` 一致），再从任务队列取最高优先级的 open 任务（limit 1-4），原子认领后各派一个全新上下文的子代理，立即返回。
+`muteki_tick` 只驱动一轮调度：开工先回收卡在 claimed 的任务（与 `muteki_run` 一致），再从任务队列取最高优先级的 open 任务（limit 1-4），原子认领后各派一个全新上下文的子代理，立即返回。宿主活跃子代理容量（`maxActiveSubagents`，默认 8，可在 profile 配置更高）到顶时会少派/等待，不会把整轮打崩。
+
+`muteki_continue`：续聊一个之前派出的 worker（同一子会话上下文 / 宿主冷恢复），用于 Review 返工、补充证据或写题补录；参数 `child_id`（派单返回的 childId）、`message`，可选 `cwd`/`challenge`（默认沿用该 worker 上次派单的 cwd/题名）。worker 仍在跑时作为 steer 注入下一步；已结束则唤醒同一上下文继续。消耗 1 次派单令牌并记账；worker 不可恢复时改派新 worker。
+
+worker 默认使用独立子预设 `muteki-worker`（写题录制用 `muteki-writeup`，可在插件配置 `workerPreset`/`writeupPreset` 修改或置空关闭；老宿主不支持 `agentPreset` 时自动回落继承主预设）：不含 `muteki_*` 编排工具与子代理工具，不能递归派单，省掉主控 persona 与工具 schema。
 
 **批量靶场（mode=bulk）**：一次打几十上百道独立题时把配置切 `mode: bulk`（tier `lite/standard/max` = 并发池 4/8/16，改完重启 DSH）。`use <靶场名>` 后**一题一条 task**（detail 自包含：目标地址/端口、预期证据、停止边界），一次 `muteki_run` 跑到队列抽干：完成驱动池——任一 worker 结束立刻补位，不等整批最慢者；flag 按题归属，**不做全局首解停摆**；无停滞熔断；worker 没标 done 的任务重试一次后 drop。`limit` 可临时覆盖池上限（1-16），`max_rounds` 不生效，`max_minutes` 默认 120。返回值带 `bulk` 明细（poolSize/peakPool/solved/dropped）。单道硬题深度攻坚仍用 attended。
 
@@ -109,7 +116,7 @@ priority：1 低 / 2 中 / 3 高。`task claim` 只在 open 状态成功，抢�
 
 派单额度由 orchestrator 的 `mode` 决定预设（`attended` 桶容量 60、回填 40 次/小时、整题 300 次；`unattended` 桶容量 12、回填 12 次/小时、整题 100 次），显式配置的 `burstRuns` / `maxRunsPerHour` / `maxRunsPerChallenge` 优先，**按题独立**。令牌桶记在 `buckets.json`，整题累计记在 `totals.json`（不清理），每小时派单流水记在 `runs.json`（滚动窗口，供复盘）。子代理的启动/结束会记到 `{{STORAGE_DIR}}\subagents.jsonl`。
 
-成本上限按题独立，两种引擎都记账：`muteki_cli` 记 Claude Code 上报的 `total_cost_usd`（`basis: estimate-anthropic`），DSH 子代理在结束时按墙钟时间 × `workerUsdPerMinute`（默认 0.1/分钟）估算（`basis: estimate-time`）——DSH 的 `subagent/end` 不带 token usage，所以只能估，账本里如实标了口径。每条成本同时存 `usdEstimate` 与 `usdActual`（× `estimateToActual`，默认 0.1），`costBasis` 决定闸门比哪个（默认 estimate）。**本题**每小时超过 `maxCostUsdPerHour`（attended $15 / unattended $5），或整题累计超过 `maxCostUsdPerChallenge`（attended $50 / unattended $15），`muteki_cli` 与 `muteki_run` 都以 `budget` 停止派单。每小时成本上限等窗口滚动恢复，整题总闸只能换题或调高配置。接 DeepSeek 时实际账单约为估算值的 1/10。
+成本上限按题独立，两种引擎都记账：`muteki_cli` 记 Claude Code 上报的 `total_cost_usd`（`basis: estimate-anthropic`）；DSH 子代理在结束时优先读 DSH 0.4 的 `tokenUsage` 会话投影（uncachedInput、output、cacheRead、cacheWrite，整段 session 累计）按 token 计价（`basis: token-usage`，写题 worker 空等首解不再按墙钟虚高），token 投影不可用时回落墙钟时间 × `workerUsdPerMinute`（默认 0.1/分钟，`basis: estimate-time`）。token 费率默认按 DeepSeek 公开价近似（输入 $0.28/M、输出 $0.42/M、缓存命中 $0.028/M、缓存写入 $0.28/M；可配 `tokenUsdPerMillionInput` 等）。每条成本同时存 `usdEstimate` 与 `usdActual`（× `estimateToActual`，默认 0.1），`costBasis` 决定闸门比哪个（默认 estimate）。**本题**每小时超过 `maxCostUsdPerHour`（attended $15 / unattended $5），或整题累计超过 `maxCostUsdPerChallenge`（attended $50 / unattended $15），`muteki_cli` 与 `muteki_run` 都以 `budget` 停止派单。每小时成本上限等窗口滚动恢复，整题总闸只能换题或调高配置。
 
 ## 命令
 
@@ -140,8 +147,8 @@ priority：1 低 / 2 中 / 3 高。`task claim` 只在 open 状态成功，抢�
 {{PYTHON}} {{BOARD_PY}} release web-login
 {{PYTHON}} {{BOARD_PY}} lanes
 
-# 任务队列：建待办 / 认领 / 完成
-{{PYTHON}} {{BOARD_PY}} task add "复现登录注入" --detail "预期证据 + 停止边界" --priority 3
+# 任务队列：建待办（可带 --lane 互斥）/ 认领 / 完成
+{{PYTHON}} {{BOARD_PY}} task add "复现登录注入" --detail "预期证据 + 停止边界" --priority 3 --lane web-login
 {{PYTHON}} {{BOARD_PY}} task list --status open
 {{PYTHON}} {{BOARD_PY}} task claim 1 --owner worker-a
 {{PYTHON}} {{BOARD_PY}} task done 1

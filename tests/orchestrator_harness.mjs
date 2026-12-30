@@ -140,13 +140,28 @@ export async function createHarness(options = {}) {
   };
 
   const sentMessages = new Map();
+  // DSH 0.4 宿主能力 mock：活跃子代理容量（capacityOf / ACTIVATION_LIMIT_REACHED）、
+  // agents.get(childId).session、sessionProjections tokenUsage 投影。
+  const activeChildren = new Set();
+  const agentById = new Map();
   const subagents = {
+    capacityOf(caller) {
+      const limit = options.capacityLimit ?? 16;
+      return { running: activeChildren.size, limit };
+    },
     async startActivation(opts) {
       if (options.startError) throw new Error(options.startError);
+      if (typeof options.startActivationHook === "function") await options.startActivationHook(opts, activeChildren.size);
+      const limit = options.capacityLimit ?? 16;
+      if (activeChildren.size >= limit) {
+        const err = new Error(`subagent limit reached (active child limit: ${limit}); wait for an existing child to finish or complete this work with the current agents`);
+        err.code = "ACTIVATION_LIMIT_REACHED";
+        throw err;
+      }
       const childId = `child-${activations.length + 1}`;
       const name = opts.name || opts.label || "worker";
       const cwd = opts.cwd || ws;
-      const record = { childId, name, opts, cwd, interrupted: false, disposed: false, error: null };
+      const record = { childId, name, opts, cwd, interrupted: false, disposed: false, settled: false, error: null };
       activations.push(record);
       const info = {
         runId: childId,
@@ -155,6 +170,13 @@ export async function createHarness(options = {}) {
         local: false,
         parentSessionId: "parent-test",
       };
+      activeChildren.add(childId);
+      agentById.set(childId, { session: { id: childId } });
+      const releaseSlot = () => {
+        if (record.settled) return;
+        record.settled = true;
+        activeChildren.delete(childId);
+      };
       emit("subagent/start", info);
       // rc.5 的 receipt 带 dispose()（硬收束）；interrupt 对外部后端 = abort + dispose。
       // mock 用 deferred 模拟：dispose 立即结算 result，worker 协程靠 cancelled() 自觉退出。
@@ -162,6 +184,7 @@ export async function createHarness(options = {}) {
       record.dispose = () => {
         if (record.disposed) return Promise.resolve();
         record.disposed = true;
+        releaseSlot();
         emit("subagent/end", { ...info, stopReason: "aborted" });
         disposed.resolve({ ok: false, childId, disposed: true });
         return Promise.resolve();
@@ -183,6 +206,7 @@ export async function createHarness(options = {}) {
         } catch (err) {
           record.error = String(err);
         }
+        releaseSlot();
         // DSH 0.2.2-rc.3 的 subagent/end 只带 runInfo + stopReason + lastAssistantMessage，
         // 没有 token usage；options.endInfo 可注入 usage 字段来测「未来版本带 usage」的分支。
         emit("subagent/end", { ...info, stopReason: "completed", ...(options.endInfo || {}) });
@@ -215,6 +239,15 @@ export async function createHarness(options = {}) {
       if (key === "subagents") return subagents;
       // 会话工作目录服务：与 dsh-subagent 省略 cwd 时同源，供 cwd 默认值回归用。
       if (key === "workingDirectory") return { ensure: async () => ws };
+      if (key === "agents") return { get: (id) => agentById.get(id) };
+      if (key === "sessionProjections" && options.tokenUsage !== undefined) {
+        return {
+          getProjections: (session) => {
+            const usage = typeof options.tokenUsage === "function" ? options.tokenUsage(session?.id) : options.tokenUsage;
+            return { values: usage ? { tokenUsage: usage } : {} };
+          },
+        };
+      }
       return undefined;
     },
     on: (event, fn) => events.push([event, fn]),

@@ -7,10 +7,17 @@
 | 工具 | 作用 | 主要参数 |
 |---|---|---|
 | `muteki_dispatch` | 手动派一个 Step | `prompt`（必填）、`name`、`lane`、`lane_ttl`、`provider`、`model`、`reasoning_effort`、`cwd`、`override_quota`、`override_reason` |
-| `muteki_tick` | 开工先回收卡住的 claimed 任务，再从黑板任务队列取 1–3 条批量派一轮 | `limit`（1–3）、`cwd`、`provider`、`model`、`override_quota` |
-| `muteki_run` | 自动循环：切题 → 回收卡住任务 → 取队列 → 派单 → 等结果 → 查 flag / 查进展 → 直到空/flag/超时/额度/停滞 | `limit`、`max_rounds`、`max_minutes`、`challenge`、`cwd`、`provider`、`model`、`override_quota`、`override_reason` |
+| `muteki_tick` | 开工先回收卡住的 claimed 任务，再从黑板任务队列取 1–4 条批量派一轮 | `limit`（1–4）、`cwd`、`provider`、`model`、`override_quota` |
+| `muteki_run` | 自动循环：切题 → 回收卡住任务 → 取队列 → 派单 → 等结果 → 查 flag / 查进展 → 直到空/flag/超时/额度/容量(`capacity`)/停滞 | `limit`、`max_rounds`、`max_minutes`、`challenge`、`cwd`、`provider`、`model`、`override_quota`、`override_reason` |
 | `muteki_review` | 起一个只读 Reviewer 审黑板，意见写回 review 表 | `cwd`、`focus` |
 | `muteki_cli` | 把 Step 交给本地 Claude Code CLI（独立进程、异步、不占子代理席位） | `prompt`、`cwd`、`timeout_minutes`（1–30）、`model`、`override_quota` |
+| `muteki_continue` | 续聊一个之前派出的 worker（同一子会话上下文 / 冷恢复），用于 Review 返工、补充证据、写题补录；运行中作为 steer | `child_id`（必填）、`message`（必填）、`cwd`、`challenge`、`override_quota` |
+
+**worker 子预设（DSH 0.4）**：派单传 `agentPreset: muteki-worker`（writeup 角色用 `muteki-writeup`），worker 不继承主控 persona 与 `muteki_*`/子代理工具（结构上不能递归派单）；老宿主不支持 `agentPreset` 时自动回落继承主预设并留痕 `preset-fallback`。配置 `workerPreset` / `writeupPreset` 可改 id 或置空关闭。
+
+**宿主并发容量**：DSH 0.4 的 `maxActiveSubagents` 默认 8（每棵子代理树共享，profile 可配更高）。派单前用 `capacityOf(parent)` 检查：bulk 满员等池里完成腾位；`ACTIVATION_LIMIT_REACHED` 竞态回收任务后等待重派；attended 等槽位（不超过 `max_minutes`）；tick 本轮少派；手动 `dispatch`/`review` 给明确错误。
+
+**认领与收尾**：`task add --lane <lane>` 的任务派单时自动 claim（owner 带 task id 防同主控续约冲突）/完成自动 release；claim 后 `startActivation` 失败自动 reopen 并释放 lane；attended/tick worker 结束未 done 自动 reopen（run 内部轮间不自动 reopen，由 run `finally` 统一释放）；run/tick 开工先立即回收本会话 owner 名下不在活跃列表的孤儿 claimed，再跑 30 分钟 reclaim 兜底。
 
 ## 安装
 
@@ -50,7 +57,9 @@ Copy-Item .\plugin-v13.mjs "$p\muteki-orchestrator.mjs" -Force
 | `onQuota` | 按 mode | `muteki_run` 令牌不足时 `wait`（等回填）/ `stop`（立即停）；attended wait / unattended stop |
 | `maxWaitMinutes` | 按 mode | `onQuota=wait` 时单次最长等待分钟数；attended 10 / unattended 0 |
 | `stagnationLimit` | 按 mode | 连续多少轮无新增带证据 fact/flag 就停并写 review gap；attended 5 / unattended 3；**0=关闭** |
-| `workerUsdPerMinute` | `0.1` | DSH 子代理每分钟估算成本（Anthropic 标价口径）；**0=不估 worker 成本** |
+| `workerUsdPerMinute` | `0.1` | DSH 子代理墙钟兜底估算（Anthropic 标价口径，token 投影不可用时才用）；**0=不估 worker 成本** |
+| `workerPreset` / `writeupPreset` | `muteki-worker` / `muteki-writeup` | worker 子预设 id；置空则继承主预设 |
+| `tokenUsdPerMillionInput` / `Output` / `CacheRead` / `CacheWrite` | `0.28` / `0.42` / `0.028` / `0.28` | 真实 token 计量（`basis: token-usage`）的实际口径美元/百万 tokens 费率 |
 | `estimateToActual` | `0.1` | 估算口径 → 真实账单口径的换算系数（接 DeepSeek 约 1/10） |
 | `costBasis` | `estimate` | 成本闸门比哪个口径：`estimate`（默认）/ `actual`（选 actual 时上限应调低约 10 倍） |
 | `maxCostUsdPerHour` | 按 mode | **每题**每小时成本上限（美元，估算口径）；attended 15 / unattended 5 |
@@ -126,7 +135,8 @@ Copy-Item .\plugin-v13.mjs "$p\muteki-orchestrator.mjs" -Force
 | 来源 | basis | 怎么算 |
 |---|---|---|
 | `muteki_cli` | `estimate-anthropic` | Claude Code 上报的 `total_cost_usd`（按 Anthropic 标价估算） |
-| DSH 子代理 | `estimate-time` | 墙钟分钟数 × `workerUsdPerMinute`（默认 0.1） |
+| DSH 子代理 | `token-usage` | DSH 0.4 的 `tokenUsage` 会话投影 × 可配 token 费率（uncachedInput / output / cacheRead / cacheWrite）；写题 worker 空等不虚高，并留痕 `worker-cost` |
+| DSH 子代理（兜底） | `estimate-time` | 投影不可用时墙钟分钟数 × `workerUsdPerMinute`（默认 0.1） |
 | DSH 子代理（将来带 usage 时） | `actual` | 事件里直接给出 `costUsd` / `total_cost_usd` 时采用真实值 |
 
 **为什么 worker 只能按时间估**：已核对 DSH 0.2.2-rc.3 的类型定义——`subagent/end` 的 payload 是

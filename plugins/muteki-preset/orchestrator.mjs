@@ -160,6 +160,30 @@ export const Config = z.object({
     .boolean()
     .default(false)
     .comment("Writeup 录制：开启后 worker 提示词追加『关键步骤截图 + 人话说明』要求（截图优先 DSH 电脑操控 cua_run_code，退回 ego 浏览器 / chrome-use），用 board.py writeup add 记入时间线；收尾 board.py writeup build 拼成带图 Word 题解 writeup-<题>.docx（截图内嵌、正文四号；--format md 出 Markdown）。bulk 批量模式共用题名，不追加"),
+  workerPreset: z
+    .string()
+    .default("muteki-worker")
+    .comment("解题 worker 子预设 id（DSH 0.4 spawn agentPreset）；省略默认 muteki-worker；置空则 worker 继承主预设"),
+  writeupPreset: z
+    .string()
+    .default("muteki-writeup")
+    .comment("writeup 录制 worker 子预设 id；省略默认 muteki-writeup；置空则继承主预设"),
+  tokenUsdPerMillionInput: z
+    .number()
+    .min(0)
+    .comment("真实 token 计费（实际口径 美元/百万 tokens）：未缓存输入，默认 0.28（DeepSeek 公开价近似）"),
+  tokenUsdPerMillionOutput: z
+    .number()
+    .min(0)
+    .comment("真实 token 计费：输出，默认 0.42"),
+  tokenUsdPerMillionCacheRead: z
+    .number()
+    .min(0)
+    .comment("真实 token 计费：缓存命中读取，默认 0.028"),
+  tokenUsdPerMillionCacheWrite: z
+    .number()
+    .min(0)
+    .comment("真实 token 计费：缓存写入，默认 0.28"),
   claudeBin: z.string().default("claude"),
   claudeConfigDir: z.string().default(""),
   enabled: z.boolean().default(true),
@@ -313,9 +337,12 @@ export function apply(ctx, config) {
   const totalCost = (challenge) =>
     recentCosts(challenge).reduce((sum, x) => sum + entryUsd(x), 0);
   const recordCost = (usdEstimate, engine, challenge, extra = {}) => {
-    const estimate = Number(usdEstimate) || 0;
-    if (estimate <= 0) return;
-    const actual = Number((estimate * estimateToActual()).toFixed(6));
+    const estimateIn = Number(usdEstimate) || 0;
+    const actualIn = Number(extra.actualUsd);
+    const hasActual = Number.isFinite(actualIn) && actualIn > 0;
+    if (estimateIn <= 0 && !hasActual) return;
+    const estimate = estimateIn > 0 ? estimateIn : actualIn / estimateToActual();
+    const actual = hasActual ? Number(actualIn.toFixed(6)) : Number((estimate * estimateToActual()).toFixed(6));
     try {
       const all = readCosts().filter((x) => Date.now() - x.ts < 24 * HOUR);
       all.push({
@@ -334,6 +361,42 @@ export function apply(ctx, config) {
       /* 记账失败不影响结果 */
     }
     bumpTotals(challenge, { usdEstimate: estimate, usdActual: actual });
+  };
+
+  // ── 真实 token 计量（DSH 0.4）─────────────────────────────────────────────
+  // 0.4 的 subagent/end 仍不带 usage，但 token-meter 注册了会话投影 tokenUsage
+  // （uncachedInputTokens、outputTokens、cacheReadTokens、cacheWriteTokens，整段 session 累计）。
+  // subagent/start 时先抓住子会话对象，end 时读它的投影；有真实 token 就按 token 计费
+  // （写题 worker 等首解的空等不再按墙钟虚高），没有则回落墙钟估算。
+  const workerSessions = new Map();
+  const tokenRate = (key, fallback) => {
+    const v = Number(cfg()[key]);
+    return Number.isFinite(v) && v >= 0 ? v : fallback;
+  };
+  const tokenCostUsd = (tokens) =>
+    (Number(tokens?.input || 0) * tokenRate("tokenUsdPerMillionInput", 0.28) +
+      Number(tokens?.output || 0) * tokenRate("tokenUsdPerMillionOutput", 0.42) +
+      Number(tokens?.cacheRead || 0) * tokenRate("tokenUsdPerMillionCacheRead", 0.028) +
+      Number(tokens?.cacheWrite || 0) * tokenRate("tokenUsdPerMillionCacheWrite", 0.28)) /
+    1_000_000;
+  const readWorkerTokenUsage = (childId) => {
+    try {
+      const session = workerSessions.get(childId);
+      const projections = ctx.get("sessionProjections");
+      if (!session || !projections || typeof projections.getProjections !== "function") return null;
+      const snap = projections.getProjections(session, ["tokenUsage"]);
+      const u = snap?.values?.tokenUsage;
+      if (!u) return null;
+      const tokens = {
+        input: Number(u.uncachedInputTokens) || 0,
+        output: Number(u.outputTokens) || 0,
+        cacheRead: Number(u.cacheReadTokens) || 0,
+        cacheWrite: Number(u.cacheWriteTokens) || 0,
+      };
+      return tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite > 0 ? tokens : null;
+    } catch {
+      return null;
+    }
   };
 
   // ── 整题累计总闸（totals.json）──────────────────────────────────────────
@@ -539,7 +602,7 @@ export function apply(ctx, config) {
    * **只要人显式表了态就留痕**，不管这次授权是否真的放宽了限制、是否被拒——
    * 否则「令牌本来就够」时 override_quota 是静默 no-op，人在黑板上看不到自己的授权。
    */
-  const logOverride = (challenge, cwd, reason, info = {}) => {
+  const logOverride = (challenge, cwd, reason, info = {}, bo = {}) => {
     const allowed = info.allowed !== false;
     const needed = info.needed === true;
     const title = allowed ? "额度越过（人工授权）" : "额度越过被拒（人工授权尝试）";
@@ -554,6 +617,7 @@ export function apply(ctx, config) {
       runBoard(
         ["fact", title, `题 ${challenge} 显式 override_quota：${reason}。${detail}成本与整题总闸始终生效。`],
         cwd,
+        { ...bo, challenge },
       );
     } catch {
       /* 留痕失败不阻断派单 */
@@ -581,7 +645,7 @@ export function apply(ctx, config) {
    * 取额度；令牌不足时按 onQuota 决定等还是停（只有 allowWait=true 的调用方会等）。
    * 只有「派单令牌」这一条可等待 / 可越过；成本与整题总闸是钱的闸，绝不放宽。
    */
-  const ensureQuota = async (challenge, args, exec, cwd, allowWait = false) => {
+  const ensureQuota = async (challenge, args, exec, cwd, allowWait = false, bo = {}) => {
     let state = quotaState(challenge);
     const onlyTokens = state.hits.every((hit) => hit.limit === "tokens");
     const idle = { state, waitedMs: 0, overridden: false, rateBypassed: false, overrideRequested: false, overrideNote: "" };
@@ -591,7 +655,7 @@ export function apply(ctx, config) {
       // 不抛异常：让调用方按「额度不足」正常停/拒，并把原因带出去。
       // 否则 run 跑到一半撞上钱的闸时会整个工具报错，而不是优雅收束。
       if (state.limits.mode !== "attended") {
-        logOverride(challenge, cwd, reason, { allowed: false, needed: !state.ok, blockedBy: "mode" });
+        logOverride(challenge, cwd, reason, { allowed: false, needed: !state.ok, blockedBy: "mode" }, bo);
         return {
           ...idle, overrideRequested: true,
           overrideNote: "override_quota 只在 mode=attended（人主导）下可用；无人值守模式不允许越过额度（这次授权尝试已留痕）。",
@@ -599,14 +663,14 @@ export function apply(ctx, config) {
       }
       if (!state.ok && !onlyTokens) {
         const blockedBy = state.hits.map((hit) => hit.limit).join(",");
-        logOverride(challenge, cwd, reason, { allowed: false, needed: true, blockedBy });
+        logOverride(challenge, cwd, reason, { allowed: false, needed: true, blockedBy }, bo);
         return {
           ...idle, overrideRequested: true,
           overrideNote: "override_quota 只能越过派单速率限制，不能越过成本/整题总闸（这次授权尝试已留痕）。",
         };
       }
       const needed = !state.ok;
-      logOverride(challenge, cwd, reason, { allowed: true, needed });
+      logOverride(challenge, cwd, reason, { allowed: true, needed }, bo);
       return {
         state: { ...state, ok: true },
         waitedMs: 0,
@@ -660,10 +724,17 @@ export function apply(ctx, config) {
   // 所以派单前先按 FIFO 挂一个待归属的题；start 事件到达时认领，noteWorker 再权威覆盖。
   const pendingChallenges = [];
   const notePending = (challenge) => {
-    if (!challenge) return;
+    if (!challenge) return null;
     // 派单失败时不会有 start 事件来认领，队列要有界，避免陈旧条目越积越多。
     while (pendingChallenges.length >= 16) pendingChallenges.shift();
-    pendingChallenges.push(challenge);
+    const token = { challenge };
+    pendingChallenges.push(token);
+    return token;
+  };
+  const dropPending = (token) => {
+    if (!token) return;
+    const idx = pendingChallenges.indexOf(token);
+    if (idx >= 0) pendingChallenges.splice(idx, 1);
   };
   const noteWorker = (childId, challenge) => {
     if (!childId) return;
@@ -685,6 +756,8 @@ export function apply(ctx, config) {
     const began = workerStarts.get(childId);
     workerStarts.delete(childId);
     workerChallenge.delete(childId);
+    const projected = readWorkerTokenUsage(childId);
+    workerSessions.delete(childId);
     // 归因不了就不记：宁可少记，也不要把花费算到别的题头上。
     if (!challenge || !began) return;
     const ms = Math.max(0, Date.now() - began);
@@ -692,6 +765,27 @@ export function apply(ctx, config) {
     if (usage.costUsd > 0) {
       recordCost(usage.costUsd, "dsh-subagent", challenge, { basis: "actual", ms });
       return;
+    }
+    if (projected) {
+      const actualUsd = tokenCostUsd(projected);
+      if (actualUsd > 0) {
+        const estimate = actualUsd / estimateToActual();
+        recordCost(estimate, "dsh-subagent", challenge, {
+          basis: "token-usage",
+          ms,
+          tokens: projected,
+          actualUsd,
+        });
+        logSubagent("worker-cost", {
+          childId,
+          challenge,
+          basis: "token-usage",
+          ms,
+          tokens: projected,
+          usdActual: Number(actualUsd.toFixed(6)),
+        });
+        return;
+      }
     }
     const perMinute = Number(cfg().workerUsdPerMinute);
     const rate = Number.isFinite(perMinute) && perMinute >= 0 ? perMinute : 0.1;
@@ -722,25 +816,52 @@ export function apply(ctx, config) {
     if (!info?.id) return;
     if (!workerStarts.has(info.id)) workerStarts.set(info.id, Date.now());
     if (!workerChallenge.has(info.id) && pendingChallenges.length) {
-      workerChallenge.set(info.id, pendingChallenges.shift());
+      workerChallenge.set(info.id, pendingChallenges.shift().challenge);
+    }
+    // 抓住子会话对象，subagent/end 时读 tokenUsage 投影（end 前激活已 dispose）。
+    try {
+      const agent = ctx.get("agents")?.get?.(info.id);
+      if (agent?.session) workerSessions.set(info.id, agent.session);
+    } catch {
+      /* 老宿主没有 agents 服务时退回墙钟估算 */
     }
   });
   ctx.on("subagent/end", (info) => {
     logSubagent("end", info);
     recordWorkerCost(info);
+    const resume = info?.id ? resumedResolvers.get(info.id) : undefined;
+    if (resume) {
+      resumedResolvers.delete(info.id);
+      try {
+        resume();
+      } catch {
+        /* 唤醒续聊等待者失败不影响收尾 */
+      }
+    }
   });
 
-  const runBoard = (argv, cwd) => {
+  const runBoard = (argv, cwd, opts = {}) => {
+    const env = { ...process.env };
+    // 会话级当前题：编排器的 spawnSync 没有 shell 工具注入的 DSH_SESSION_ID，
+    // 由我们显式传 MUTEKI_SESSION_ID（= 主控会话 id）；已知题名时再钉 MUTEKI_CHALLENGE。
+    if (opts.sessionId) env.MUTEKI_SESSION_ID = String(opts.sessionId);
+    if (opts.challenge) env.MUTEKI_CHALLENGE = String(opts.challenge);
     const run = spawnSync(config.python, [config.boardPy, ...argv], {
       cwd,
       encoding: "utf8",
       windowsHide: true,
+      env,
     });
     return { status: run.status ?? 1, out: `${run.stdout || ""}${run.stderr || ""}`.trim() };
   };
 
-  const openTasks = (cwd) => {
-    const run = runBoard(["task", "list", "--status", "open", "--json"], cwd);
+  const boardOpts = (parent, challenge) => ({
+    ...(parent?.id ? { sessionId: parent.id } : {}),
+    ...(challenge ? { challenge } : {}),
+  });
+
+  const openTasks = (cwd, bo = {}) => {
+    const run = runBoard(["task", "list", "--status", "open", "--json"], cwd, bo);
     if (run.status !== 0) throw new Error(`读取任务队列失败：${run.out}`);
     try {
       const parsed = JSON.parse(run.out || "[]");
@@ -750,8 +871,8 @@ export function apply(ctx, config) {
     }
   };
 
-  const boardJson = (cwd) => {
-    const run = runBoard(["context", "--json"], cwd);
+  const boardJson = (cwd, bo = {}) => {
+    const run = runBoard(["context", "--json"], cwd, bo);
     if (run.status !== 0) return null;
     try {
       return JSON.parse(run.out);
@@ -760,13 +881,13 @@ export function apply(ctx, config) {
     }
   };
 
-  const knownFlags = (cwd) => {
-    const data = boardJson(cwd);
+  const knownFlags = (cwd, bo = {}) => {
+    const data = boardJson(cwd, bo);
     return Array.isArray(data?.flags) ? data.flags : [];
   };
 
-  const currentChallenge = (cwd) => {
-    const run = runBoard(["current"], cwd);
+  const currentChallenge = (cwd, bo = {}) => {
+    const run = runBoard(["current"], cwd, bo);
     return run.status === 0 ? run.out.trim() || "default" : "default";
   };
 
@@ -786,8 +907,8 @@ export function apply(ctx, config) {
    * 只有「拿到了新的可复用结论」或「拿到 flag」才说明这一轮没白派。
    * context --json 的 facts 按 id DESC 取前 N 条，所以 max(id) 就是全题最新 fact id。
    */
-  const progressSnapshot = (cwd) => {
-    const data = boardJson(cwd);
+  const progressSnapshot = (cwd, bo = {}) => {
+    const data = boardJson(cwd, bo);
     const facts = Array.isArray(data?.facts) ? data.facts : [];
     const flags = Array.isArray(data?.flags) ? data.flags : [];
     return {
@@ -831,7 +952,7 @@ export function apply(ctx, config) {
     if (g === "accepted") return st === "accepted";
     return st === "submitted" || st === "accepted" || flagEvidence(flag) > 0;
   };
-  const solveFlags = (cwd) => knownFlags(cwd).filter(isFirstSolve);
+  const solveFlags = (cwd, bo = {}) => knownFlags(cwd, bo).filter(isFirstSolve);
 
   // 首解留痕：新 flag 一出现就追加 flags.jsonl，供工作台横幅即时读取（不用等主会话收束、
   // 不用人工点子代理）。seen 为去重集合；run/bulk/哨兵共用 seenFor(challenge)，同一条不重复落账。
@@ -881,6 +1002,17 @@ export function apply(ctx, config) {
   // 时再中断全部活 worker（bulk/关开关只留痕不收束）。muteki_run 批等期间由 run 自己轮询并负责中断
   // （runPolling 计数让哨兵让位，避免双倍读板）。
   const liveWorkers = new Map(); // childId → { parent, challenge, cwd, activation, role, taskId }
+  const knownWorkers = new Map(); // childId → { cwd, challenge, role, taskId }（最近派出的 worker，供续聊默认 cwd/题）
+  const resumedResolvers = new Map(); // childId → resolve（续聊唤醒后等下一轮 subagent/end）
+  const rememberWorker = (childId, info) => {
+    if (!childId) return;
+    knownWorkers.delete(childId);
+    knownWorkers.set(childId, { ...info, ts: Date.now() });
+    while (knownWorkers.size > 200) {
+      const oldest = knownWorkers.keys().next().value;
+      knownWorkers.delete(oldest);
+    }
+  };
   const flagSeenByChallenge = new Map(); // challenge → Set
   const seenFor = (challenge) => {
     let seen = flagSeenByChallenge.get(challenge);
@@ -894,6 +1026,7 @@ export function apply(ctx, config) {
   let watchBaseline = null;
   let watchCwd = null;
   let watchChallenge = null;
+  let watchSessionId = "";
   let runPolling = 0;
 
   /** 首解豁免时主动 steer 通知录制 worker：能走 subagents.sendMessage 就发；失败只留痕，绝不影响豁免与收束。 */
@@ -981,7 +1114,8 @@ export function apply(ctx, config) {
   /** 扫一次黑板：过门槛的新 flag 落账横幅；仅 armed 时收束。tick 与「末个 worker 收尾」共用。 */
   const sweepWatch = () => {
     if (watchCwd === null || watchBaseline === null) return;
-    const data = boardJson(watchCwd);
+    const bo = { ...(watchSessionId ? { sessionId: watchSessionId } : {}), ...(watchChallenge ? { challenge: watchChallenge } : {}) };
+    const data = boardJson(watchCwd, bo);
     const rows = Array.isArray(data?.flags) ? data.flags : [];
     // 用户中途 board use 切题：旧 baseline 对新题无效，重快照而不是误收束。
     const ch = typeof data?.challenge === "string" && data.challenge ? data.challenge : watchChallenge;
@@ -1006,11 +1140,14 @@ export function apply(ctx, config) {
     sweepWatch();
   };
   /** 派单前调用：登记空时快照 baseline（极快 worker 可能在 startActivation 返回前就写回 flag）。 */
-  const armWatch = (cwd, challenge) => {
-    if (liveWorkers.size === 0 || challenge !== watchChallenge || cwd !== watchCwd) {
-      watchBaseline = new Set(solveFlags(cwd).map(flagValue));
+  const armWatch = (cwd, challenge, bo = {}) => {
+    if (liveWorkers.size === 0 || watchBaseline === null || challenge !== watchChallenge || cwd !== watchCwd) {
+      watchBaseline = new Set(solveFlags(cwd, { ...bo, challenge }).map(flagValue));
       watchCwd = cwd;
       watchChallenge = challenge;
+      watchSessionId = bo.sessionId || watchSessionId || "";
+    } else if (bo.sessionId && !watchSessionId) {
+      watchSessionId = bo.sessionId;
     }
     if (watchTimer === null) {
       watchTimer = setInterval(watchTick, cfg().flagAlert ? 1000 : 2000);
@@ -1030,18 +1167,143 @@ export function apply(ctx, config) {
       mode: resolveLimits(cfg()).mode, cancel: hardCancelArmed() ? "on" : "off", gate: solveGate(),
     });
   };
+  // ── worker 子预设（DSH 0.4 agentPreset）──────────────────────────────────
+  // worker 默认不再继承主预设（省掉 muteki_* 编排工具 schema，结构上禁止递归派单）；
+  // 老宿主 / 预置 id 不可用时才回落继承主预设。
+  const workerPresetFor = (role) => {
+    const raw = role === "writeup" ? config.writeupPreset : config.workerPreset;
+    const fallback = role === "writeup" ? "muteki-writeup" : "muteki-worker";
+    const id = raw === undefined ? fallback : String(raw || "").trim();
+    return id;
+  };
+  const startActivationSafe = async (subagents, spec, presetId) => {
+    if (!presetId) return await subagents.startActivation(spec);
+    try {
+      return await subagents.startActivation({ ...spec, agentPreset: presetId });
+    } catch (err) {
+      const code = err && typeof err === "object" ? err.code : undefined;
+      const msg = String(err?.message || err || "");
+      const unsupportedPreset =
+        code === "UNSUPPORTED_CAPABILITY" ||
+        (/agentPreset|agent preset/i.test(msg) && /unsupported|does not support|not support|unknown/i.test(msg));
+      if (unsupportedPreset) {
+        logSubagent("preset-fallback", { preset: presetId, error: msg || String(err) });
+        return await subagents.startActivation(spec);
+      }
+      throw err;
+    }
+  };
+
+  // ── 宿主活跃子代理容量（DSH 0.4 capacityOf；默认上限 8，可被 profile 配置成更高）──
+  const capacityInfo = (parent) => {
+    try {
+      const subagents = ctx.get("subagents");
+      if (typeof subagents?.capacityOf !== "function") return null;
+      const cap = subagents.capacityOf(parent);
+      const running = Number(cap?.running);
+      const limit = Number(cap?.limit);
+      if (Number.isFinite(running) && Number.isFinite(limit) && limit > 0) return { running, limit };
+    } catch {
+      /* 老宿主无 capacityOf 或 caller 已销毁：不限制 */
+    }
+    return null;
+  };
+  const isCapacityError = (err) => {
+    if (err && typeof err === "object" && err.code === "ACTIVATION_LIMIT_REACHED") return true;
+    return /ACTIVATION_LIMIT_REACHED|subagent limit reached/i.test(String(err?.message || err || ""));
+  };
+  const waitForCapacity = async (parent, exec, deadline) => {
+    for (;;) {
+      if (exec?.signal?.aborted) return false;
+      const cap = capacityInfo(parent);
+      if (!cap || cap.running < cap.limit) return true;
+      if (Date.now() >= deadline) return false;
+      await sleep(Math.min(500, Math.max(50, deadline - Date.now())));
+    }
+  };
+
+  // ── 任务 lane：task.lane 非空时派单自动 claim / 完成自动 release ──
+  const TASK_LANE_TTL = 3600;
+  const claimTaskLane = (task, parent, cwd, challenge) => {
+    const lane = typeof task?.lane === "string" ? task.lane.trim() : "";
+    if (!lane) return { lane: "", owner: "", ok: true };
+    // 同一主控会话可能同时跑同 lane 的两条任务：board.py 允许同 owner 续约，
+    // 所以任务 lane 的 owner 带上 task id（parent.id#tN），让不同任务之间按不同 owner 互斥。
+    const owner = `${parent.id}#t${task.id}`;
+    const r = runBoard(
+      ["claim", lane, "--owner", owner, "--ttl", String(TASK_LANE_TTL), "--note", `t${task.id}`],
+      cwd,
+      boardOpts(parent, challenge),
+    );
+    return { lane, owner, ok: r.status === 0, detail: r.out };
+  };
+  const releaseLane = (lane, owner, cwd, challenge) => {
+    const name = typeof lane === "string" ? lane.trim() : "";
+    if (!name) return;
+    try {
+      runBoard(["release", name, "--owner", owner], cwd, boardOpts(null, challenge));
+    } catch {
+      /* 释放失败不阻断收尾 */
+    }
+  };
+
+  /** 领了但没在跑的 claimed 任务：同 owner、且不在本进程 liveWorkers 里 → 立即 reopen。
+   *  覆盖「claim 后 startActivation 前被中断/进程重启」留下的孤儿认领，不等 30 分钟 reclaim。 */
+  const reclaimOrphanOwned = (parent, cwd, challenge) => {
+    const bo = boardOpts(parent, challenge);
+    const run = runBoard(["task", "list", "--status", "claimed", "--json"], cwd, bo);
+    if (run.status !== 0) return 0;
+    let rows = [];
+    try {
+      rows = JSON.parse(run.out || "[]");
+    } catch {
+      return 0;
+    }
+    const liveTaskIds = new Set(
+      [...liveWorkers.values()].map((w) => w.taskId).filter((n) => typeof n === "number"),
+    );
+    let reopened = 0;
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (String(row?.owner || "") !== String(parent.id)) continue;
+      if (liveTaskIds.has(Number(row?.id))) continue;
+      const r = runBoard(["task", "reopen", String(row.id)], cwd, bo);
+      if (r.status === 0) reopened += 1;
+    }
+    if (reopened) logSubagent("task-orphan-reclaim", { challenge, reopened });
+    return reopened;
+  };
+
   const trackWorker = (activation, parent, challenge, cwd, meta = {}) => {
-    liveWorkers.set(activation.childId, {
+    const worker = {
       parent,
       challenge,
       cwd,
       activation,
       role: meta.role === "writeup" ? "writeup" : "solver",
       taskId: typeof meta.taskId === "number" ? meta.taskId : undefined,
+      lane: typeof meta.lane === "string" ? meta.lane : "",
+      laneOwner: typeof meta.laneOwner === "string" ? meta.laneOwner : "",
+      autoReopen: meta.autoReopen === true,
+    };
+    liveWorkers.set(activation.childId, worker);
+    rememberWorker(activation.childId, {
+      cwd,
+      challenge,
+      role: worker.role,
+      ...(typeof worker.taskId === "number" ? { taskId: worker.taskId } : {}),
     });
     const result = activation.result?.promise ?? activation.result;
     Promise.resolve(result).catch(() => {}).finally(() => {
       liveWorkers.delete(activation.childId);
+      if (worker.lane) releaseLane(worker.lane, worker.laneOwner || parent.id, cwd, challenge);
+      if (worker.autoReopen && typeof worker.taskId === "number") {
+        // attended/tick 派出的 worker 结束但没标 done：自动释放回 open（done 时 reopen 会失败，属正常）。
+        try {
+          runBoard(["task", "reopen", String(worker.taskId)], cwd, boardOpts(parent, challenge));
+        } catch {
+          /* 释放失败不阻断收尾 */
+        }
+      }
       if (liveWorkers.size === 0) {
         // 极快 worker 可能在首个 tick 前就写回 flag 并结束：收尾再扫一次，横幅不丢。
         sweepWatch();
@@ -1050,8 +1312,8 @@ export function apply(ctx, config) {
     });
   };
 
-  const openReviews = (cwd) => {
-    const run = runBoard(["review", "list", "--status", "open", "--json"], cwd);
+  const openReviews = (cwd, bo = {}) => {
+    const run = runBoard(["review", "list", "--status", "open", "--json"], cwd, bo);
     if (run.status !== 0) return [];
     try {
       const parsed = JSON.parse(run.out || "[]");
@@ -1060,8 +1322,8 @@ export function apply(ctx, config) {
       return [];
     }
   };
-  const openReviewIds = (cwd) => openReviews(cwd).map((row) => row.id);
-  const reviewRow = (cwd, id) => openReviews(cwd).find((row) => row.id === id);
+  const openReviewIds = (cwd, bo = {}) => openReviews(cwd, bo).map((row) => row.id);
+  const reviewRow = (cwd, id, bo = {}) => openReviews(cwd, bo).find((row) => row.id === id);
 
   const agentOptionsFor = (args) => {
     const options = {};
@@ -1147,6 +1409,15 @@ export function apply(ctx, config) {
    *  只看标题，不看详情/正文（避免解题任务里出现 writeup 字样被误判）。 */
   const roleOfTask = (task) => (/^\[writeup\]/i.test(String(task?.title || "").trim()) ? "writeup" : "solver");
 
+  /** 所有 worker 通用的钉题纪律：主控/其他会话随时可能切题，每条 board 命令都要钉死本题。
+   *  DSH 0.4 的 shell 工具会注入子会话自己的 DSH_SESSION_ID，不能依赖会话默认当前题。 */
+  const pinBlock = (challenge) => {
+    const ch = String(challenge || "default");
+    const psCh = ch.replace(/'/g, "''");
+    return fillCmd(`\n\n## 钉题纪律（必须遵守）
+主控或其他会话可能已切换当前题（board.py use 新题）。你执行的每一条涉及 board.py 的 shell 命令都必须先钉死本题：在 PowerShell 里以 \`$env:MUTEKI_CHALLENGE='${psCh}';\` 开头（例：\`$env:MUTEKI_CHALLENGE='${psCh}'; & {{PYTHON}} {{BOARD}} context\`），或等价地每次带 \`--challenge ${ch}\`。绝对不要运行 board.py use；不要依赖「当前题」（不钉题就会读写到别的题）。`);
+  };
+
   /** 录制 worker 的钉题纪律：主控随时会 board.py use 下一题，每条 board 命令都要用环境变量钉死本题。 */
   const writeupPinBlock = (challenge) => {
     const ch = String(challenge || "default");
@@ -1228,7 +1499,7 @@ ${budgetLine(challenge, remainingMs)}
    - 候选 flag：\`{{PYTHON}} {{BOARD}} flag "<值>" --source "<来源>"\`
    - 完成后：\`{{PYTHON}} {{BOARD}} task done ${task.id}\`（id 写数字或带前缀都行：\`task done ${task.id}\` 等价于 \`task done t${task.id}\`）
 4. 不写没有证据的"事实"；不确定的内容省略 --artifact（会记为 observation）。
-5. 提交完立即结束，不要续做别的任务。`);
+5. 提交完立即结束，不要续做别的任务。${pinBlock(challenge)}`);
 
   /** bulk 模式提示词：整批共用黑板，必须屏蔽「图中已有 flag 就结束」的共享捷径。 */
   const workerPromptBulk = (task, challenge, remainingMs) => fillCmd(`你是 Muteki 靶场批量模式的一名 Worker，只执行下面这一个有界 Step（一道独立题目）。
@@ -1252,15 +1523,22 @@ ${budgetLine(challenge, remainingMs)}
    - 本题 flag：\`{{PYTHON}} {{BOARD}} flag "<值>" --source "<来源>"\`
    - 完成后：\`{{PYTHON}} {{BOARD}} task done ${task.id}\`（id 写数字或带前缀都行）
 3. 不写没有证据的"事实"；不确定的内容省略 --artifact（会记为 observation）。黑板**没有 \`observation\` 子命令**：记观察一律用不带 \`--artifact\` 的 \`fact\`，不要试 \`board.py observation\`（会 argparse 报错浪费一轮）。
-4. 打出本题 flag 后写回并 task done，立即结束，不要续做别的任务。`);
+4. 打出本题 flag 后写回并 task done，立即结束，不要续做别的任务。${pinBlock(challenge)}`);
 
   /** 认领并派发一个任务；返回 activation 或 null（认领失败）。
    *  role：opts.role 显式优先，否则按任务标题（[writeup] 开头）判 roleOfTask。
    *  writeup 角色用专职录制提示词 workerPromptWriteup（不叠 writeupBlock/lessons），
    *  label 改 writeup-t<id> 便于在日志/收束留痕里认人；bulk 分支保持原样。 */
   const dispatchTask = async (task, parent, exec, cwd, args, contextText, challenge, opts = {}) => {
-    const claim = runBoard(["task", "claim", String(task.id), "--owner", parent.id], cwd);
-    if (claim.status !== 0) return null;
+    const bo = boardOpts(parent, challenge);
+    // 任务 lane（task add --lane）：同 lane 同时只允许一个 worker；被别人占着就跳过本任务（保持 open）。
+    const lane = claimTaskLane(task, parent, cwd, challenge);
+    if (!lane.ok) return null;
+    const claim = runBoard(["task", "claim", String(task.id), "--owner", parent.id], cwd, bo);
+    if (claim.status !== 0) {
+      releaseLane(lane.lane, lane.owner, cwd, challenge);
+      return null;
+    }
     const role = opts.role || roleOfTask(task);
     const label = opts.bulk
       ? `bulk-t${task.id}`
@@ -1272,22 +1550,42 @@ ${budgetLine(challenge, remainingMs)}
       : role === "writeup"
         ? workerPromptWriteup(task, challenge, opts.remainingMs, cwd)
         : workerPrompt(task, contextText, challenge, opts.remainingMs) + writeupBlock(cwd, challenge) + lessonsBlock(cwd, challenge);
-    notePending(challenge);
-    armWatch(cwd, challenge);
-    const activation = await ctx.get("subagents").startActivation({
-      provider: "spawn",
-      label,
-      prompt: [{ type: "text", text: promptText }],
-      parent,
-      signal: exec.signal,
-      delivery: "parent",
-      ...(args.cwd ? { cwd: args.cwd } : {}),
-      ...(Object.keys(agentOptionsFor(args)).length
-        ? { agentOptions: agentOptionsFor(args) }
-        : {}),
-    });
+    const pendingToken = notePending(challenge);
+    armWatch(cwd, challenge, bo);
+    const presetId = opts.agentPreset !== undefined ? opts.agentPreset : workerPresetFor(role);
+    let activation;
+    try {
+      activation = await startActivationSafe(ctx.get("subagents"), {
+        provider: "spawn",
+        label,
+        prompt: [{ type: "text", text: promptText }],
+        parent,
+        signal: exec.signal,
+        delivery: "parent",
+        ...(args.cwd ? { cwd: args.cwd } : {}),
+        ...(Object.keys(agentOptionsFor(args)).length
+          ? { agentOptions: agentOptionsFor(args) }
+          : {}),
+      }, presetId);
+    } catch (err) {
+      dropPending(pendingToken);
+      // 认领后启动失败（用户中断/重名/容量已满等）：立刻把任务放回 open 并释放 lane，避免留下假 claimed。
+      try {
+        runBoard(["task", "reopen", String(task.id)], cwd, bo);
+      } catch {
+        /* 释放失败不掩盖原始错误 */
+      }
+      releaseLane(lane.lane, lane.owner, cwd, challenge);
+      throw err;
+    }
     noteWorker(activation.childId, challenge);
-    trackWorker(activation, parent, challenge, cwd, { role, taskId: task.id });
+    trackWorker(activation, parent, challenge, cwd, {
+      role,
+      taskId: task.id,
+      lane: lane.lane,
+      laneOwner: lane.owner,
+      autoReopen: !opts.bulk && opts.autoReopen !== false,
+    });
     recordRun(challenge);
     return activation;
   };
@@ -1296,6 +1594,7 @@ ${budgetLine(challenge, remainingMs)}
    *  不等整批最慢者。flag 按「派单时 baseline 差集」归属到题，不做全局首解 cancel；
    *  停滞熔断关闭；worker 没标 done 的任务最多重试一次，再失败就 drop。 */
   const runBulk = async (args, exec, parent, cwd, challenge, started) => {
+    const bo = boardOpts(parent, challenge);
     const limits = resolveLimits(cfg());
     const poolSize = Math.max(1, Math.min(16, args.limit ?? limits.poolSize));
     const maxMs = Math.max(1, Math.min(120, args.max_minutes ?? 120)) * 60_000;
@@ -1306,12 +1605,12 @@ ${budgetLine(challenge, remainingMs)}
     const flagSeen = seenFor(challenge);
     // 首解即报：run 级 baseline + 1s 旗标守望——worker 写回 flag 的瞬间就落账供横幅显示，
     // 不等该 worker 跑完（bulk 里别的题还在跑，人要先看到已解出的 flag）。
-    const bulkBaseline = new Set(solveFlags(cwd).map(flagValue));
+    const bulkBaseline = new Set(solveFlags(cwd, bo).map(flagValue));
     let flagTimer = null;
     if (cfg().flagAlert) {
       flagTimer = setInterval(() => {
         try {
-          const rows = knownFlags(cwd);
+          const rows = knownFlags(cwd, bo);
           recordRejected(challenge, rows, flagSeen);
           recordNewFlags(challenge, rows.filter((f) => isFirstSolve(f) && !bulkBaseline.has(flagValue(f))), flagSeen);
         } catch {
@@ -1329,7 +1628,8 @@ ${budgetLine(challenge, remainingMs)}
     let overrideNote = "";
 
     try {
-      runBoard(["task", "reclaim", "--minutes", "30"], cwd);
+      reclaimOrphanOwned(parent, cwd, challenge);
+      runBoard(["task", "reclaim", "--minutes", "30"], cwd, bo);
     } catch {
       /* 没有卡住的任务时这条命令只打印提示，不影响派单 */
     }
@@ -1351,10 +1651,17 @@ ${budgetLine(challenge, remainingMs)}
           break;
         }
         // 补池：池空时才允许等令牌回填（池里还有人干活就不阻塞界面）
-        let tasks = openTasks(cwd);
+        let tasks = openTasks(cwd, bo);
         let budgetHit = false;
+        let capacityBlocked = false;
         while (pool.size < poolSize && tasks.length > 0) {
-          const gate = await ensureQuota(challenge, args, exec, cwd, pool.size === 0);
+          // 宿主容量（maxActiveSubagents，默认 8，整棵树共享）：到顶先不再派，等池里完成腾位。
+          const cap = capacityInfo(parent);
+          if (cap && cap.running >= cap.limit) {
+            capacityBlocked = true;
+            break;
+          }
+          const gate = await ensureQuota(challenge, args, exec, cwd, pool.size === 0, bo);
           trackGate(gate);
           if (exec.signal?.aborted) {
             stoppedReason = "interrupted";
@@ -1366,8 +1673,18 @@ ${budgetLine(challenge, remainingMs)}
           }
           const task = tasks.shift();
           // baseline 必须在派单**前**快照：极快 worker 可能在 startActivation 返回前就写回 flag
-          const baseline = new Set(solveFlags(cwd).map(flagValue));
-          const activation = await dispatchTask(task, parent, exec, cwd, args, "", challenge, { bulk: true });
+          const baseline = new Set(solveFlags(cwd, bo).map(flagValue));
+          let activation = null;
+          try {
+            activation = await dispatchTask(task, parent, exec, cwd, args, "", challenge, { bulk: true });
+          } catch (err) {
+            if (isCapacityError(err)) {
+              // 与宿主并发上限竞态：任务已 reopen、lane 已释放，回外层等槽位再来
+              capacityBlocked = true;
+              break;
+            }
+            throw err;
+          }
           if (!activation) continue;
           attempts.set(task.id, (attempts.get(task.id) || 0) + 1);
           pool.set(activation.childId, { task, activation, baseline });
@@ -1377,6 +1694,15 @@ ${budgetLine(challenge, remainingMs)}
         }
         if (stoppedReason === "interrupted") break;
         if (pool.size === 0) {
+          if (capacityBlocked) {
+            // 容量被树里其它（非本池）子代理占满：等槽位释放，超时即停
+            if (Date.now() - started > maxMs) {
+              stoppedReason = "timeout";
+              break;
+            }
+            await sleep(300);
+            continue;
+          }
           stoppedReason = budgetHit ? "budget" : "empty";
           break;
         }
@@ -1387,7 +1713,7 @@ ${budgetLine(challenge, remainingMs)}
         const item = pool.get(childId);
         pool.delete(childId);
         if (!item) continue;
-        const allRows = knownFlags(cwd);
+        const allRows = knownFlags(cwd, bo);
         const freshRows = allRows.filter((f) => isFirstSolve(f) && !item.baseline.has(flagValue(f)));
         for (const f of freshRows) solvedFlags.add(flagValue(f));
         recordRejected(challenge, allRows, flagSeen);
@@ -1395,13 +1721,13 @@ ${budgetLine(challenge, remainingMs)}
         // worker 没自己标 done：没到重试上限就释放回 open，到了就 drop
         let reopened = false;
         try {
-          reopened = runBoard(["task", "reopen", String(item.task.id)], cwd).status === 0;
+          reopened = runBoard(["task", "reopen", String(item.task.id)], cwd, bo).status === 0;
         } catch {
           /* 黑板异常不影响收束 */
         }
         if (reopened && (attempts.get(item.task.id) || 0) >= 2) {
           try {
-            runBoard(["task", "drop", String(item.task.id)], cwd);
+            runBoard(["task", "drop", String(item.task.id)], cwd, bo);
             dropped += 1;
           } catch {
             /* 同上 */
@@ -1436,7 +1762,7 @@ ${budgetLine(challenge, remainingMs)}
       // 与单题路径一致：派出但没做完的任务释放回 open，不留假 claimed
       for (const item of dispatched) {
         try {
-          runBoard(["task", "reopen", String(item.taskId)], cwd);
+          runBoard(["task", "reopen", String(item.taskId)], cwd, bo);
         } catch {
           /* 已完成（done）或已释放的任务 reopen 会失败，属正常 */
         }
@@ -1523,9 +1849,11 @@ ${budgetLine(challenge, remainingMs)}
       }
 
       const cwd = args.cwd || (await sessionCwd(exec.agent, exec.signal)) || process.cwd();
-      const challenge = currentChallenge(cwd);
+      const bo = boardOpts(parent);
+      const challenge = currentChallenge(cwd, bo);
+      const cbo = boardOpts(parent, challenge);
 
-      const { state: quota, overrideNote } = await ensureQuota(challenge, args, exec, cwd, false);
+      const { state: quota, overrideNote } = await ensureQuota(challenge, args, exec, cwd, false, cbo);
       if (!quota.ok) {
         throw new Error(
           `muteki_dispatch ${quotaMessage(challenge, quota)}${overrideNote ? ` ${overrideNote}` : ""}`,
@@ -1547,10 +1875,8 @@ ${budgetLine(challenge, remainingMs)}
         if (!existsSync(config.boardPy)) {
           throw new Error(`lane 认领失败：找不到 board.py（${config.boardPy}）`);
         }
-        const claimed = spawnSync(
-          config.python,
+        const claimed = runBoard(
           [
-            config.boardPy,
             "claim",
             args.lane,
             "--owner",
@@ -1560,24 +1886,26 @@ ${budgetLine(challenge, remainingMs)}
             "--note",
             (args.name || args.prompt.slice(0, 60)).replace(/\s+/g, " "),
           ],
-          { cwd, encoding: "utf8", windowsHide: true },
+          cwd,
+          cbo,
         );
         if (claimed.status !== 0) {
-          const detail = `${claimed.stdout || ""}${claimed.stderr || ""}`.trim();
+          const detail = claimed.out;
           throw new Error(`lane 认领失败：${detail || `exit ${claimed.status}`}`);
         }
       }
 
-      notePending(challenge);
-      armWatch(cwd, challenge);
+      const pendingToken = notePending(challenge);
+      armWatch(cwd, challenge, cbo);
       const role = args.role === "writeup" ? "writeup" : "solver";
+      const presetId = workerPresetFor(role);
       let activation;
       try {
-        activation = await subagents.startActivation({
+        activation = await startActivationSafe(subagents, {
           provider: "spawn",
           label: args.name || (role === "writeup" ? "writeup-worker" : "muteki-worker"),
           ...(args.name ? { name: args.name } : {}),
-          prompt: [{ type: "text", text: args.prompt + "\n\n## 预算（软收敛，硬闸仍会拦）\n" + budgetLine(challenge) + (role === "writeup" ? writeupPinBlock(challenge) : "") + writeupBlock(cwd, challenge) + lessonsBlock(cwd, challenge) }],
+          prompt: [{ type: "text", text: args.prompt + "\n\n## 预算（软收敛，硬闸仍会拦）\n" + budgetLine(challenge) + (role === "writeup" ? writeupPinBlock(challenge) : pinBlock(challenge)) + writeupBlock(cwd, challenge) + lessonsBlock(cwd, challenge) }],
           parent,
           signal: exec.signal,
           delivery: "parent",
@@ -1585,24 +1913,143 @@ ${budgetLine(challenge, remainingMs)}
           ...(Object.keys(agentOptionsFor(args)).length
             ? { agentOptions: agentOptionsFor(args) }
             : {}),
-        });
+        }, presetId);
       } catch (err) {
-        // 起子代理失败（含宿主拒绝重名）：把刚认领的 lane 释放回去，别留孤儿认领挡住别的代理。
+        dropPending(pendingToken);
+        // 起子代理失败（含宿主拒绝重名/容量已满）：把刚认领的 lane 释放回去，别留孤儿认领挡住别的代理。
         // release 要带认领时的 owner（否则默认 anon，与 parent.id 不匹配会拒放）。
         if (args.lane) {
           try {
-            runBoard(["release", args.lane, "--owner", parent.id], cwd);
+            runBoard(["release", args.lane, "--owner", parent.id], cwd, cbo);
           } catch {
             /* 释放失败不掩盖原始错误 */
           }
+        }
+        if (isCapacityError(err)) {
+          const cap = capacityInfo(parent);
+          throw new Error(`子代理并发已满${cap ? `（${cap.running}/${cap.limit}）` : ""}：宿主活跃子代理上限已到，等现有子代理结束后再派单。`);
         }
         throw err;
       }
 
       noteWorker(activation.childId, challenge);
-      trackWorker(activation, parent, challenge, cwd, { role });
+      trackWorker(activation, parent, challenge, cwd, { role, lane: args.lane || "", laneOwner: parent.id, autoReopen: false });
       recordRun(challenge);
       return { kind: "activation", childId: activation.childId, name: activation.name, cwd, challenge, role };
+    },
+  }));
+
+  ctx.tools.register(defineTool({
+    name: "muteki_continue",
+    description:
+      "续聊一个之前派出的 worker（同一子会话上下文 / 宿主冷恢复），用于 Review 返工、补充证据或写题补录；不新建 worker。" +
+      "child_id 取自 muteki_dispatch / muteki_tick / muteki_run / muteki_review 的返回。worker 仍在跑时消息作为 steer 注入下一步；已结束则唤醒它继续同一上下文。" +
+      "cwd/challenge 省略时按该 worker 上次派单信息自动带上。受额度闸门约束（消耗 1 次派单令牌与成本记账）。",
+    parameters: {
+      child_id: {
+        type: "string",
+        required: true,
+        description: "要续聊的 worker 的 childId（会话 id）。",
+      },
+      message: {
+        type: "string",
+        required: true,
+        description: "追加给该 worker 的任务/纠正/补充要求（自包含，它会带着自己上下文继续）。",
+      },
+      cwd: {
+        type: "string",
+        description: "可选：黑板工作目录；省略时用该 worker 上次派单的 cwd，再退回会话工作目录。",
+      },
+      challenge: {
+        type: "string",
+        description: "可选：题名；省略时用该 worker 上次派单的题名，再退回当前会话的当前题。",
+      },
+      ...overrideParams,
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          kind: { type: "string", required: true, const: "continue" },
+          childId: { type: "string", required: true },
+          messageId: { type: "string", required: true },
+          cwd: { type: "string", required: true },
+          challenge: { type: "string", required: true },
+          live: { type: "boolean", required: true },
+        },
+      },
+      render: (_args, value) => [
+        {
+          type: "text",
+          text: `已向 worker ${value.childId} 追加消息（${value.live ? "运行中 steer" : "续聊唤醒"}）· 题 ${value.challenge} · cwd ${value.cwd}`,
+        },
+      ],
+    },
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const parent = exec.agent;
+      if (!parent) throw new Error("muteki_continue 需要一个调用者 agent（exec.agent 为空）");
+      const subagents = ctx.get("subagents");
+      if (!subagents || typeof subagents.sendMessage !== "function") {
+        throw new Error("muteki_continue 需要支持 sendMessage 的 subagents 服务，但当前 scope 不可用");
+      }
+      const childId = String(args.child_id || "").trim();
+      if (!childId) throw new Error("muteki_continue 需要 child_id");
+      const message = String(args.message || "").trim();
+      if (!message) throw new Error("muteki_continue 需要非空 message");
+      const known = knownWorkers.get(childId);
+      const cwd = args.cwd || known?.cwd || (await sessionCwd(parent, exec.signal)) || process.cwd();
+      const bo = boardOpts(parent);
+      const challenge =
+        String(args.challenge || known?.challenge || "").trim() || currentChallenge(cwd, bo);
+      const cbo = boardOpts(parent, challenge);
+      const { state: quota, overrideNote } = await ensureQuota(challenge, args, exec, cwd, false, cbo);
+      if (!quota.ok) {
+        throw new Error(`muteki_continue ${quotaMessage(challenge, quota)}${overrideNote ? ` ${overrideNote}` : ""}`);
+      }
+      const role = known?.role || "solver";
+      const live = liveWorkers.has(childId);
+      // 先记成本归因（冷唤醒时 subagent/start 可能比 sendMessage 返回更早）。
+      if (!workerStarts.has(childId)) workerStarts.set(childId, Date.now());
+      workerChallenge.set(childId, challenge);
+      let waiter = null;
+      if (!live) {
+        waiter = new Promise((resolve) => resumedResolvers.set(childId, resolve));
+      }
+      armWatch(cwd, challenge, cbo);
+      const text = message + "\n\n## 预算（软收敛，硬闸仍会拦）\n" + budgetLine(challenge) + pinBlock(challenge);
+      let messageId;
+      try {
+        messageId = await subagents.sendMessage(parent, childId, [{ type: "text", text }], {
+          signal: exec.signal,
+        });
+      } catch (err) {
+        if (!live) {
+          resumedResolvers.delete(childId);
+          workerStarts.delete(childId);
+          workerChallenge.delete(childId);
+        }
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new Error(`续聊 worker ${childId} 失败：${reason}（worker 可能已不可恢复，可改用 muteki_dispatch 新建）`);
+      }
+      if (!live && waiter) {
+        const pseudo = { childId, name: childId, result: waiter };
+        trackWorker(pseudo, parent, challenge, cwd, {
+          role,
+          taskId: known?.taskId,
+          autoReopen: false,
+        });
+      }
+      recordRun(challenge);
+      return {
+        kind: "continue",
+        childId,
+        messageId: String(messageId || ""),
+        cwd,
+        challenge,
+        live,
+      };
     },
   }));
 
@@ -1679,25 +2126,36 @@ ${budgetLine(challenge, remainingMs)}
       const subagents = ctx.get("subagents");
       if (!subagents) throw new Error("muteki_tick 需要 subagents 服务，但当前 scope 不可用");
       const cwd = args.cwd || (await sessionCwd(exec.agent, exec.signal)) || process.cwd();
-      const challenge = currentChallenge(cwd);
+      const bo = boardOpts(parent);
+      const challenge = currentChallenge(cwd, bo);
+      const cbo = boardOpts(parent, challenge);
       const limit = Math.max(1, Math.min(4, args.limit ?? 2));
-      // 与 muteki_run 一致：先回收上次中断后卡在 claimed 的任务，否则手动 tick 会看到空队列。
+      // 与 muteki_run 一致：先回收上次中断/崩溃后卡在 claimed 的任务，否则手动 tick 会看到空队列。
       try {
-        runBoard(["task", "reclaim", "--minutes", "30"], cwd);
+        reclaimOrphanOwned(parent, cwd, challenge);
+        runBoard(["task", "reclaim", "--minutes", "30"], cwd, cbo);
       } catch {
         /* 没有卡住的任务时这条命令只打印提示，不影响派单 */
       }
-      const tasks = openTasks(cwd).slice(0, limit);
+      const tasks = openTasks(cwd, cbo).slice(0, limit);
       if (tasks.length === 0) return { kind: "tick", dispatched: [], cwd, challenge };
 
-      const context = runBoard(["context"], cwd);
+      const context = runBoard(["context"], cwd, cbo);
       const contextText = context.out.slice(0, 6000);
 
       const dispatched = [];
       for (const task of tasks) {
-        const { state } = await ensureQuota(challenge, args, exec, cwd, false);
+        const { state } = await ensureQuota(challenge, args, exec, cwd, false, cbo);
         if (!state.ok) break;
-        const activation = await dispatchTask(task, parent, exec, cwd, args, contextText, challenge);
+        const cap = capacityInfo(parent);
+        if (cap && cap.running >= cap.limit) break; // 宿主容量已满：本轮先派到这里
+        let activation = null;
+        try {
+          activation = await dispatchTask(task, parent, exec, cwd, args, contextText, challenge);
+        } catch (err) {
+          if (isCapacityError(err)) break;
+          throw err;
+        }
         if (!activation) continue;
         dispatched.push({
           taskId: task.id,
@@ -1859,6 +2317,9 @@ ${budgetLine(challenge, remainingMs)}
             (value.stoppedReason === "interrupted"
               ? "\n被用户中断而停止（不是额度用尽）；未做完的任务已释放回队列，可再跑一次 muteki_run 继续。"
               : "") +
+            (value.stoppedReason === "capacity"
+              ? "\n宿主活跃子代理并发已满（maxActiveSubagents），本轮未派满就停了；等其它子代理结束后再跑一次 muteki_run。"
+              : "") +
             (value.hardCancel
               ? value.stoppedReason === "interrupted"
                 ? `
@@ -1905,22 +2366,24 @@ ${budgetLine(challenge, remainingMs)}
       const challenge =
         String(args.challenge || "").trim() ||
         `run-${new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}`;
-      const used = runBoard(["use", challenge], cwd);
+      // use 只写本会话自己的当前题（MUTEKI_SESSION_ID=主控会话 id）+ 全局兜底，多会话互不串题。
+      const used = runBoard(["use", challenge], cwd, boardOpts(parent));
       if (used.status !== 0) {
         throw new Error(`切换题名 ${challenge} 失败：${used.out.slice(0, 200)}`);
       }
+      const bo = boardOpts(parent, challenge);
       // bulk（靶场批量）：完成驱动并发池，与单题攻坚的轮同步循环是两条路径。
       if (resolveLimits(cfg()).mode === "bulk") {
         return await runBulk(args, exec, parent, cwd, challenge, started);
       }
-      const baseline = new Set(solveFlags(cwd).map(flagValue));
+      const baseline = new Set(solveFlags(cwd, bo).map(flagValue));
       const freshFlags = () =>
-        solveFlags(cwd).filter((flag) => !baseline.has(flagValue(flag)));
+        solveFlags(cwd, bo).filter((flag) => !baseline.has(flagValue(flag)));
       // 检测到新 flag 的同时落账 flags.jsonl（工作台横幅即时可见）；
       // seen 与哨兵/bulk 共用，同一条 flag 不会重复落账。rejected 补状态更新行。
       const alertFlags = () => {
         const rows = freshFlags();
-        recordRejected(challenge, knownFlags(cwd), seenFor(challenge));
+        recordRejected(challenge, knownFlags(cwd, bo), seenFor(challenge));
         recordNewFlags(challenge, rows, seenFor(challenge));
         // 同步哨兵 baseline：run 自己已报过的 flag 不再被 watchTick 下一拍当成「新旗」再判一次
         // （豁免的 writeup worker 还在跑时 watchTimer 不会停，原来这里会多调一次 cancelOnFlag，
@@ -1940,12 +2403,13 @@ ${budgetLine(challenge, remainingMs)}
       let overrideNote = "";
       let overrideRequested = false;
       const limits = resolveLimits(cfg());
-      let progress = progressSnapshot(cwd);
+      let progress = progressSnapshot(cwd, bo);
       let stagnantRounds = 0;
 
-      // 开工前回收「上一个会话中断后卡在 claimed」的任务，否则队列会一直是空的。
+      // 开工前回收「中断/崩溃后卡在 claimed」的任务：本 owner 且不在 live 里的立即 reopen + 老的 30 分钟 reclaim。
       try {
-        runBoard(["task", "reclaim", "--minutes", "30"], cwd);
+        reclaimOrphanOwned(parent, cwd, challenge);
+        runBoard(["task", "reclaim", "--minutes", "30"], cwd, bo);
       } catch {
         /* 没有卡住的任务时这条命令只打印提示，不影响派单 */
       }
@@ -1956,7 +2420,7 @@ ${budgetLine(challenge, remainingMs)}
           stoppedReason = "timeout";
           break;
         }
-        const gate = await ensureQuota(challenge, args, exec, cwd, true);
+        const gate = await ensureQuota(challenge, args, exec, cwd, true, bo);
         waitedMs += gate.waitedMs;
         overridden = overridden || gate.overridden;
         overrideNote = gate.overrideNote || overrideNote;
@@ -1982,28 +2446,48 @@ ${budgetLine(challenge, remainingMs)}
           if (state.ok) return true;
           return gate.rateBypassed && state.hits.every((hit) => hit.limit === "tokens");
         };
-        const tasks = openTasks(cwd).slice(0, limit);
+        const tasks = openTasks(cwd, bo).slice(0, limit);
         if (tasks.length === 0) {
           stoppedReason = "empty";
           break;
         }
 
         rounds += 1;
-        const context = runBoard(["context"], cwd);
+        const context = runBoard(["context"], cwd, bo);
         const contextText = context.out.slice(0, 6000);
         const batch = [];
+        let capacityBlocked = false;
         for (const task of tasks) {
           if (!roundQuotaOk()) break;
-          const activation = await dispatchTask(
-            task,
-            parent,
-            exec,
-            cwd,
-            args,
-            contextText,
-            challenge,
-            { remainingMs: Math.max(0, maxMs - (Date.now() - started)) },
-          );
+          // 宿主活跃子代理容量（树共享）：到顶就等到有槽位（不超过本轮 max_minutes）或中断。
+          const cap = capacityInfo(parent);
+          if (cap && cap.running >= cap.limit) {
+            if (!(await waitForCapacity(parent, exec, started + maxMs))) {
+              capacityBlocked = true;
+              break;
+            }
+          }
+          let activation = null;
+          try {
+            activation = await dispatchTask(
+              task,
+              parent,
+              exec,
+              cwd,
+              args,
+              contextText,
+              challenge,
+              // run 自己会在 finally 统一 reopen 未完成任务；轮间不自动 reopen，
+              // 否则 worker 没标 done 的任务会在同一轮多轮循环里被反复重派、饿死后面的任务。
+              { remainingMs: Math.max(0, maxMs - (Date.now() - started)), autoReopen: false },
+            );
+          } catch (err) {
+            if (isCapacityError(err)) {
+              capacityBlocked = true;
+              break;
+            }
+            throw err;
+          }
           if (!activation) continue;
           batch.push({ task, activation });
           dispatched.push({
@@ -2014,6 +2498,10 @@ ${budgetLine(challenge, remainingMs)}
           });
         }
         if (batch.length === 0) {
+          if (capacityBlocked) {
+            stoppedReason = exec.signal?.aborted ? "interrupted" : "capacity";
+            break;
+          }
           stoppedReason = "empty";
           break;
         }
@@ -2069,7 +2557,7 @@ ${budgetLine(challenge, remainingMs)}
         }
         // 停滞熔断：连续 N 轮没有新增带证据 fact / flag 就停下来找人，
         // 而不是继续烧派单额度去重试同一条死路。硬题该被「没进展」拦，不该被「次数」拦。
-        const nowProgress = progressSnapshot(cwd);
+        const nowProgress = progressSnapshot(cwd, bo);
         if (nowProgress.factId > progress.factId || nowProgress.flagCount > progress.flagCount) {
           progress = nowProgress;
           stagnantRounds = 0;
@@ -2086,6 +2574,7 @@ ${budgetLine(challenge, remainingMs)}
                     "建议人工换思路：核对 deadend 是否已覆盖当前方向、是否缺入口/凭据/原语，或换异构引擎（muteki_cli）打一遍。",
                 ],
                 cwd,
+                bo,
               );
             } catch {
               /* 写复核意见失败不影响收束 */
@@ -2147,7 +2636,7 @@ ${budgetLine(challenge, remainingMs)}
         for (const item of dispatched) {
           if (exemptIds.has(item.childId) && liveWorkers.has(item.childId)) continue;
           try {
-            runBoard(["task", "reopen", String(item.taskId)], cwd);
+            runBoard(["task", "reopen", String(item.taskId)], cwd, bo);
           } catch {
             /* 已完成（done）的任务 reopen 会失败，属正常 */
           }
@@ -2215,16 +2704,21 @@ ${budgetLine(challenge, remainingMs)}
         throw new Error("muteki_review 需要 subagents 服务，但当前 scope 不可用");
       }
       const cwd = args.cwd || (await sessionCwd(exec.agent, exec.signal)) || process.cwd();
-      const before = new Set(openReviewIds(cwd));
-      const board = runBoard(["context"], cwd);
+      const bo = boardOpts(parent);
+      const challenge = currentChallenge(cwd, bo);
+      const cbo = boardOpts(parent, challenge);
+      const before = new Set(openReviewIds(cwd, cbo));
+      const board = runBoard(["context"], cwd, cbo);
       const boardText = board.out.slice(0, 8000);
-      const challenge = boardJson(cwd)?.challenge || currentChallenge(cwd);
       const focus = args.focus ? `4. 本次重点：${args.focus}\n` : "";
+      const psCh = String(challenge || "default").replace(/'/g, "''");
+      const pin = `$env:MUTEKI_CHALLENGE='${psCh}';`;
 
       const prompt = fillCmd(`你是 Muteki 蜂群的 Reviewer（只读审图者）。
 你只审黑板上的结论，不接触目标、不执行攻击命令、不修改黑板以外的任何东西。
 
 当前题：${challenge}（黑板已按题隔离；只审这道题，不要引入旧题的结论）
+每条 board.py 命令前先钉死本题：\`${pin}\`（或带 --challenge ${challenge}）。绝对不要运行 board.py use。
 
 ## 当前黑板
 ${boardText}
@@ -2235,32 +2729,42 @@ ${boardText}
 3. 找验证缺口：哪些结论只是猜测、哪些方向没被测过、哪些 flag 候选没验证。
 ${focus}
 ## 输出方式（必须用命令行写回黑板，不能只写在回复里）
-每条意见一条命令：
-{{PYTHON}} {{BOARD}} review add --kind challenge --target f3 --note "<具体质疑>"
-{{PYTHON}} {{BOARD}} review add --kind merge --target f5 --note "<与 f4 重复>"
-{{PYTHON}} {{BOARD}} review add --kind gap --note "<缺什么验证>"
+每条意见一条命令（命令前都带 ${pin}）：
+${pin} & {{PYTHON}} {{BOARD}} review add --kind challenge --target f3 --note "<具体质疑>"
+${pin} & {{PYTHON}} {{BOARD}} review add --kind merge --target f5 --note "<与 f4 重复>"
+${pin} & {{PYTHON}} {{BOARD}} review add --kind gap --note "<缺什么验证>"
 最多 6 条；没有问题就不要写。完成后回复一句：写了 N 条复核意见。`);
 
-      const activation = await subagents.startActivation({
-        provider: "spawn",
-        label: "review",
-        prompt: [{ type: "text", text: prompt }],
-        parent,
-        signal: exec.signal,
-        delivery: "parent",
-        cwd,
-      });
+      let activation;
+      try {
+        activation = await startActivationSafe(subagents, {
+          provider: "spawn",
+          label: "review",
+          prompt: [{ type: "text", text: prompt }],
+          parent,
+          signal: exec.signal,
+          delivery: "parent",
+          cwd,
+        }, workerPresetFor("solver"));
+      } catch (err) {
+        if (isCapacityError(err)) {
+          const cap = capacityInfo(parent);
+          throw new Error(`子代理并发已满${cap ? `（${cap.running}/${cap.limit}）` : ""}：等现有子代理结束后再运行 muteki_review。`);
+        }
+        throw err;
+      }
 
+      rememberWorker(activation.childId, { cwd, challenge, role: "solver" });
       try {
         await activation.result;
       } catch {
         /* 审图失败也要把已经写进去的意见带回来 */
       }
 
-      const created = openReviewIds(cwd)
+      const created = openReviewIds(cwd, cbo)
         .filter((id) => !before.has(id))
         .map((id) => {
-          const row = reviewRow(cwd, id);
+          const row = reviewRow(cwd, id, cbo);
           return { id, kind: row?.kind || "gap", note: row?.note || "" };
         });
 
@@ -2319,8 +2823,10 @@ ${focus}
     isConcurrencySafe: () => false,
     async execute(args, exec) {
       const cwd = args.cwd || (await sessionCwd(exec.agent, exec.signal)) || process.cwd();
-      const challenge = currentChallenge(cwd);
-      const { state: quota, overrideNote } = await ensureQuota(challenge, args, exec, cwd, false);
+      const bo = boardOpts(exec.agent);
+      const challenge = currentChallenge(cwd, bo);
+      const cbo = boardOpts(exec.agent, challenge);
+      const { state: quota, overrideNote } = await ensureQuota(challenge, args, exec, cwd, false, cbo);
       if (!quota.ok) {
         throw new Error(
           `muteki_cli ${quotaMessage(challenge, quota)}${overrideNote ? ` ${overrideNote}` : ""}`,

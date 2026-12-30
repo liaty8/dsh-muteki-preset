@@ -212,20 +212,26 @@ board.py current           # 看当前题
 board.py context --all     # 跨题审计
 ```
 
-`muteki_run` 开工前会自动 `use` 到本轮题名；它只有在本轮**新出现**的 flag 才算首解，上一题的旧 flag 不会误停。
+`muteki_run` 开工前会自动 `use` 到本轮题名；它只有在本轮**新出现**的 flag 才算首解，上一题的旧 flag 不会误停。`use` 是**会话级**的（按 `DSH_SESSION_ID` / 编排器传入的 `MUTEKI_SESSION_ID` 存当前题，同时写全局键兜底）：多个会话共用同一工作区时互不串题。worker 的 shell 工具带的是子会话自己的会话 id，所以所有 worker 提示词都要求每条 `board.py` 命令先 `$env:MUTEKI_CHALLENGE='<题名>';`（或带 `--challenge`）钉死本题，不依赖当前题。
 
 ### 4. 程序化派单
 
 | 工具 | 作用 |
 |---|---|
 | `muteki_dispatch` | 手动派一个 Step（可先 claim 资源 lane） |
-| `muteki_tick` | 开工先回收卡住的 claimed 任务，再从任务队列取 1–3 条批量派一轮 |
-| `muteki_run` | 自动循环：切题 → 回收卡住任务 → 取队列 → 派单 → 等结果 → 查 flag / 查进展 → 直到队列空 / 出现 flag / 超时 / 额度用尽 / 用户中断 / **连续多轮无进展**；`mode=bulk` 时改走完成驱动并发池（靶场批量） |
+| `muteki_tick` | 开工先回收卡住的 claimed 任务，再从任务队列取 1–4 条批量派一轮 |
+| `muteki_run` | 自动循环：切题 → 回收卡住任务 → 取队列 → 派单 → 等结果 → 查 flag / 查进展 → 直到队列空 / 出现 flag / 超时 / 额度用尽 / 用户中断 / 并发容量满（`capacity`）/ **连续多轮无进展**；`mode=bulk` 时改走完成驱动并发池（靶场批量） |
 | `muteki_review` | 起一个**只读** Reviewer 审图，意见写回 `review`；不派单、不记账、**不计入额度** |
 | `muteki_cli` | 把同类 Step 交给本地 Claude Code CLI（独立进程、异步、不占 DSH 子代理席位） |
+| `muteki_continue` | 续聊一个之前派出的 worker（同一子会话上下文 / 冷恢复），用于 Review 返工、补充证据、写题补录；运行中作为 steer 注入下一步，已结束则唤醒继续；受额度闸门约束 |
 
-`muteki_run` 结束（含异常/中断）时会用 `finally` 把本轮没做完的任务释放回 `open`，不会留下假 `claimed`。
-返回值带 `stoppedReason`（`empty` / `flag` / `timeout` / `budget` / `interrupted` / `rounds` / `stagnation`）、`quota` 明细、
+`muteki_run` 结束（含异常/中断）时会用 `finally` 把本轮没做完的任务释放回 `open`，不会留下假 `claimed`。另有几层防卡死/防炸：认领后 `startActivation` 失败（中断/重名/容量满）立即 `reopen` + 释放 task lane；worker 结束但没标 `done` 时 attended/tick 自动 `reopen`；`muteki_run`/`muteki_tick` 开工时先把本会话 owner 名下、不在活跃列表里的孤儿 `claimed` 立即 `reopen`（再跑 30 分钟 `reclaim` 兜底）。`task add --lane <lane>` 的任务派单时自动 claim/释放该 lane（同 lane 任务串行，owner 带 task id 避免同主控续约冲突）。
+
+**worker 子预设（DSH 0.4）**：派单默认传 `agentPreset: "muteki-worker"`（写题录制用 `muteki-writeup`），worker 不再继承主控 persona 与 `muteki_*` 编排/子代理工具，结构上不能递归派单、省上下文；老宿主不支持 `agentPreset` 时自动回落继承主预设（留痕 `preset-fallback`）。worker 预设可在配置 `workerPreset`/`writeupPreset` 改 id 或置空关闭。
+
+**宿主并发容量**：DSH 0.4 每棵子代理树有 `maxActiveSubagents`（默认 8，本机 profile 可配更高）。orchestrator 用 `capacityOf(parent)` 在派单前检查，bulk 满员时等池里完成腾位（`ACTIVATION_LIMIT_REACHED` 竞态会回收任务后等待重派），attended 等槽位（不超过 `max_minutes`），tick 本轮少派，手动 `dispatch`/`review` 给明确报错。
+
+返回值带 `stoppedReason`（`empty` / `flag` / `timeout` / `budget` / `interrupted` / `capacity` / `rounds` / `stagnation`）、`quota` 明细、
 `resumeAt`（下一个令牌时刻）、`waitedMs`、`overridden`、`stagnantRounds`，停下来时能直接看出为什么停、什么时候能继续。
 
 ### 5. 首解硬 cancel（全覆盖）
@@ -259,7 +265,7 @@ board.py context --all     # 跨题审计
 - **停滞熔断才是硬题该撞的闸**：每轮结束比较「最新带证据 fact 的 id + flag 条数」，连续 `stagnationLimit` 轮没有前进就停（`stoppedReason: "stagnation"`），并写一条 `review --kind gap` 提示人工换思路。**observation 与 deadend 不算进展**——排除方向有价值，但连续几轮只在排除方向说明该换入口了，而不是继续烧额度重试。前提是队列里有足够任务：每轮只取 `limit` 条，**队列先空会先以 `empty` 停止**，要实测熔断至少放 `stagnationLimit × limit` 条任务。
 - 切到新题不继承旧题额度；切回旧题时额度继续累计。
 - 四个入口共用同一套判定（`quotaState`），不会口径分叉；`muteki_run` 返回 `quota` 明细、`limitHit`、`resumeAt`、`waitedMs`、`overridden`、`overrideNote`。
-- **成本账本现在两种引擎都记**：`muteki_cli` 记 Claude Code 上报的 `total_cost_usd`（`basis: estimate-anthropic`）；DSH 子代理在 `subagent/end` 时按墙钟时间 × `workerUsdPerMinute` 估算（`basis: estimate-time`）。已核对 DSH 0.2.2-rc.3 的 `subagent/end` payload **不带 token usage**，所以只能估，并如实标注；将来版本带上 usage/costUsd 会自动改用真实值（`basis: actual`）。
+- **成本账本两种引擎都记**：`muteki_cli` 记 Claude Code 上报的 `total_cost_usd`（`basis: estimate-anthropic`）；DSH 子代理在 `subagent/end` 时优先读 DSH 0.4 的 `tokenUsage` 会话投影（uncachedInput / output / cacheRead / cacheWrite，整段 session 累计）按 token 计价（`basis: token-usage`，并留痕 `worker-cost`；写题 worker 等首解的空等不再按墙钟虚高）；token 投影不可用（老宿主 / 投影为空）时回落墙钟 × `workerUsdPerMinute` 估算（`basis: estimate-time`）。token 费率默认按 DeepSeek 公开价近似（输入 $0.28/M、输出 $0.42/M、缓存命中 $0.028/M、缓存写入 $0.28/M），可配 `tokenUsdPerMillionInput` 等。
 - 每条成本同时存 `usdEstimate`（Anthropic 标价口径）与 `usdActual`（× `estimateToActual`）。`costBasis` 决定闸门比哪一个，默认 `estimate`；接 DeepSeek 时 $15/h 估算 ≈ 实际 $1.5/h。
 - 整题总闸打满就用 `board.py task drop <id>` 放弃该题，或换题。
 - **`mode: bulk`（靶场批量）**：一次打几十上百道独立题时用。完成驱动并发池（tier `lite/standard/max` = 池 4/8/16，令牌与成本墙随档放宽），任一 worker 结束立刻补位；flag 按题归属、不做全局首解 cancel、无停滞熔断；没标 done 的任务重试一次后 drop。整批共用一个 challenge，一题一条 task。单题深度攻坚仍用 attended。档位表与用法见 `plugins/dsh-muteki-orchestrator/README.md`。
@@ -410,12 +416,12 @@ python scripts\selfcheck.py            # 可加 --profile desktop --dsh-home <�
 
 ![Muteki 蜂群工作台](assets/workbench.png)
 
-- **模式 × 档位两个维度**：运行模式（人主导 / 无人值守 / 靶场批量）决定派单形状；强度档位（稳妥 / 推荐 / 全力）决定并发与额度。**点档位即自动切到靶场批量**并套用该档推荐值（tier `lite/standard/max`），不会留下「选了档位却仍跑 attended」的错位；首开默认人主导 + 跟随预设，推荐档仅以 badge 标示。
-- **档位按钮而非滑杆**：选中实心强调色、未选中暗底；悬浮白字提示解释每个按钮。非批量却带数字覆盖时显示琥珀提示（并发池不启用、数字仅作额度覆盖）。数字微调 / 口径 / 汇率在「高级」折叠里。
-- **计价默认人民币**（DSH/DeepSeek 按 CNY 计费），可一键切 $；推荐档按 DeepSeek 实际口径标定，量级真实；旁常驻「价格预算仅为估算，不代表实际使用」。
+- **运行模式三选一**：人主导 / 无人值守 / 靶场批量（另有「跟随配置」）决定派单形状；首开默认人主导 + 跟随预设。
+- **强度档位默认隐藏，选到「靶场批量」才展开**：稳妥 / 推荐 / 全力一键套用推荐值并写 `mode=bulk` + `tier`（`lite/standard/max`），切离 bulk 自动清 tier。档位按钮带悬浮白字提示；数字微调 / 口径 / 汇率在「高级」折叠里。
+- **显示货币固定人民币**（¥，按「高级」里的汇率换算）；原「计价货币」切换选项已移除。旁常驻「价格预算仅为估算，不代表实际使用」。
 - **保存即生效，不用重启**：覆盖写进 `storageDir/settings.json`，orchestrator 下一次额度判定读取（优先级高于 patch）；删文件即收回。渐变保存按钮有改动才亮、成功闪绿；保存栏固定底部、不遮挡内容。
 - **派单自动打开子代理实时对话 pane**（默认开、可关、最多 8 个）。
-- 账本快照：按题显示派单次数 / DeepSeek 估算成本 / 剩余令牌。
+- **账本快照显示已移除**（旧题记录会把侧栏拉得很长）；账本机制保留：`/api/muteki/ledger` 路由与 `totals/buckets/runs/costs` 记账、工具返回 `quota` 明细不变。
 - **路由有访问检查**：设置 / 账本 / 旗标等本机路由只拦**跨域 Origin**（浏览器里别的网页，防 DNS rebinding / 跨站调用），被拒 401/403、不触达读写；同源 / dsh-app / 无 Origin（工作台自身、本机工具）放行，不会误伤无浏览器登录态的 desktop webview 自家 UI。宿主 0.3 起路由声明 `auth: "anonymous"`（缺省 `required` 会拒掉无会话头的本机工具与自家 UI），跨域改问 `connection.admit()`；宿主围栏抛异常时按拒绝处理（fail closed），拒绝码由插件规范化 401/403，不被宿主统一 400 混淆；同源放行还要求 Host 是回环地址（localhost / 127.0.0.1 / [::1]），防 DNS rebinding 借同源绕过。保存时 UI 没有控件的覆盖键（`hardCancelOnFlag` / `onQuota` / `maxWaitMinutes` / `workerUsdPerMinute` / `estimateToActual`）省略=保留原值，不会被静默抹掉；UI 托管的键仍是省略=收回。
 - **首解即报（可选开关，抢速度）**：行为区打开后，任一 worker 写出**过门槛**的 flag，工作台顶部横幅**立刻显示 flag 值**（2s 轮询 `flags.jsonl`），不用等主会话收束、不用手动点子代理；人主导模式同时把 flag 探测加密到 1s，并在 run 返回里提示主会话跳过 review、立即报 flag / 提交。默认关，比赛时再开。
   - **首解门槛（防假旗）**三档可切：带证据/已提交（默认）/ 只认平台确认 / 任何新旗（旧行为）。横幅每条带状态徽章（带证据 / 已提交 / 已确认 / 未验证 / 平台判错），被判错的灰显删除线、不计入「已解出」计数。
@@ -544,7 +550,7 @@ dsh-muteki-preset/
 | 插件 | 单独用能做什么 | 依赖 |
 |---|---|---|
 | `muteki-core` | 任意会话里捕获工具结果、生成证据 id，配合 board.py 做证据门 | 无（只要 DSH） |
-| `muteki-orchestrator` | 任意预设里获得 `muteki_dispatch/tick/run/review/cli` 五个工具 | board.py（任务队列、flag 与进展快照、review 写回） |
+| `muteki-orchestrator` | 任意预设里获得 `muteki_dispatch/tick/run/review/cli/continue` 六个工具 | board.py（任务队列、flag 与进展快照、review 写回） |
 
 挂载时注意两条硬约束：**必须放在 preset 的 `plugins` 内**（agent scope，否则 `UNAUTHORIZED`），**用相对路径 `./muteki-orchestrator.mjs` 引用**（文件放 profile 根目录；这样不依赖 `node_modules`，pnpm 重装也不会把它移走）。各插件的详细安装步骤见它们目录下的 `README.md`。
 
@@ -565,7 +571,10 @@ dsh-muteki-preset/
 | `onQuota` | 按 mode（wait / stop） | `muteki_run` 令牌不足时等回填还是立即停 |
 | `maxWaitMinutes` | 按 mode（10 / 0） | `onQuota=wait` 时单次最长等待分钟数 |
 | `stagnationLimit` | 按 mode（5 / 3） | 连续多少轮无新增带证据 fact/flag 就停并写复核意见；0=关闭 |
-| `workerUsdPerMinute` | `0.1` | DSH 子代理每分钟估算成本（Anthropic 标价口径）；0=不估 |
+| `workerUsdPerMinute` | `0.1` | DSH 子代理墙钟兜底估算（Anthropic 标价口径；token 投影不可用时才用）；0=不估 |
+| `workerPreset` | `muteki-worker` | worker 子预设 id（DSH 0.4 `agentPreset`）；置空则继承主预设 |
+| `writeupPreset` | `muteki-writeup` | writeup 录制 worker 子预设 id；置空则继承主预设 |
+| `tokenUsdPerMillionInput` / `Output` / `CacheRead` / `CacheWrite` | `0.28` / `0.42` / `0.028` / `0.28` | 真实 token 计量（`basis: token-usage`）的实际口径美元/百万 tokens 费率（默认 DeepSeek 公开价近似） |
 | `estimateToActual` | `0.1` | 估算口径 → 真实账单口径的换算系数（接 DeepSeek 约 1/10） |
 | `costBasis` | `estimate` | 成本闸门用哪个口径：`estimate` / `actual`（选 actual 时上限应调低约 10 倍） |
 | `maxCostUsdPerHour` | 按 mode（$15 / $5） | 每题每小时成本上限（估算口径） |
@@ -658,7 +667,7 @@ Get-FileHash .\v1.12.0.zip -Algorithm SHA256   # 与 SHA256SUMS.txt 对应行比
 - **运行期数据含敏感信息**：证据文件与黑板库会记录真实目标、cookie、token 与 flag。它们已被 `.gitignore` 排除；发布前务必跑 `python scripts/check_sensitive.py`（见上一节）。
 - **Reviewer 只读**：`muteki_review` 只读黑板、不碰目标。
 - **没有平台提交闭环**：flag 仍需要你手动复制到 CTF 平台；这是刻意留给人确认的一步。
-- **额度不是硬沙箱**：attended 默认 $15/h、整题 $50（unattended $5/h、整题 $15）都是**估算**上限，不是账单保证。CLI 按 Anthropic 标价估算，DSH 子代理按墙钟时间估算（`subagent/end` 不带 token usage），接 DeepSeek 后端时实际账单低一个数量级。
+- **额度不是硬沙箱**：attended 默认 $15/h、整题 $50（unattended $5/h、整题 $15）都是**估算**上限，不是账单保证。CLI 按 Anthropic 标价估算；DSH 子代理优先按 DSH 0.4 会话 `tokenUsage` 投影 × 可配费率估算（`token-usage`），拿不到投影时回落墙钟估算（`estimate-time`）。
 - **Windows 优先**：脚本与路径以 Windows 为主，Linux/macOS 需把 `install.ps1` 的路径替换成对应 shell 写法。
 
 ---

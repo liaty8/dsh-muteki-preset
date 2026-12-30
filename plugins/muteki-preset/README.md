@@ -15,6 +15,8 @@ DSH market 的安装动作只有两步：往 profile `package.json` 加依赖、
 | `muteki-preset/core` | 工具证据捕获（root 插件，监听 tools/result 落盘证据） |
 | `cordis.patch.yml` | 三条 insert：muteki-bootstrap + preset-muteki + muteki-core |
 
+patch 里除主预设 `preset-muteki` 外，还注册两个 worker 子预设：`preset-muteki-worker`（`id: muteki-worker`）与 `preset-muteki-writeup`（`id: muteki-writeup`）——只含基础解题/录制工具，不含 `muteki_*` 编排与子代理工具；orchestrator 派单时传 `agentPreset`，worker 不再继承主控 persona、不能递归派单（DSH 0.4；老宿主自动回落）。
+
 orchestrator/core 与手动安装路径共用同一份源文件（`scripts/sync_bundle.py` 同步，`tests/test_bundle_sync.py` 守漂移）。patch 里不写死本机路径：`python/boardPy/storageDir` 由插件运行时按「显式 config > `~/.dsh-muteki/config.json` > 内置默认」解析。
 
 ## 安装（market 路径）

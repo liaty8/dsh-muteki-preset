@@ -1971,3 +1971,326 @@ test("writeup 豁免: 角色只看任务标题前缀（详情里的 writeup 字�
     assert.ok(!prompt.includes("专职 writeup 录制 worker"));
   });
 });
+
+// ── v1.17.0: worker 子预设 / 容量容错 / 认领回滚 / 会话隔离 / token 计量 / 续聊 ──
+
+test("v1.17.0: dispatch/tick/review 传 worker 子预设，writeup 用 writeup 子预设，老宿主自动回落", { skip: SKIP_REASON }, async () => {
+  await withHarness({ worker: async () => {} }, async (h) => {
+    h.board(["use", "t-preset"]);
+    await h.call("muteki_dispatch", { prompt: "步骤：背景+证据+边界" });
+    assert.equal(h.activations[0].opts.agentPreset, "muteki-worker");
+    await h.call("muteki_dispatch", { prompt: "录题", role: "writeup" });
+    assert.equal(h.activations[1].opts.agentPreset, "muteki-writeup");
+    await h.call("muteki_review", {});
+    assert.equal(h.activations[2].opts.agentPreset, "muteki-worker");
+    h.board(["task", "add", "[writeup] 录制题", "--detail", "http://x"]);
+    await h.call("muteki_tick", { limit: 1 });
+    assert.equal(h.activations[3].opts.agentPreset, "muteki-writeup");
+  });
+  await withHarness(
+    {
+      config: { workerPreset: "" },
+      worker: async () => {},
+    },
+    async (h) => {
+      h.board(["use", "t-preset-off"]);
+      await h.call("muteki_dispatch", { prompt: "一步" });
+      assert.equal(h.activations[0].opts.agentPreset, undefined, "workerPreset 置空应继承主预设");
+    },
+  );
+  let calls = 0;
+  await withHarness(
+    {
+      worker: async () => {},
+      startActivationHook: async () => {
+        calls += 1;
+        if (calls === 1) {
+          const err = new Error("provider does not support independent agent preset selection");
+          err.code = "UNSUPPORTED_CAPABILITY";
+          throw err;
+        }
+      },
+    },
+    async (h) => {
+      h.board(["use", "t-preset-legacy"]);
+      const out = await h.call("muteki_dispatch", { prompt: "一步" });
+      assert.equal(out.kind, "activation");
+      assert.equal(h.activations.length, 1);
+      assert.equal(h.activations[0].opts.agentPreset, undefined, "老宿主回落不带 agentPreset");
+      const log = readFileSync(h.ledger("subagents.jsonl"), "utf8");
+      assert.ok(log.includes("preset-fallback"));
+    },
+  );
+});
+
+test("v1.17.0: bulk 遇宿主并发上限（capacityOf / ACTIVATION_LIMIT_REACHED）等槽位补位，不打断整轮", { skip: SKIP_REASON }, async () => {
+  let active = 0;
+  let maxActive = 0;
+  await withHarness(
+    {
+      config: { mode: "bulk", tier: "max" },
+      capacityLimit: 2,
+      worker: async ({ board, name }) => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await sleep(80);
+        active -= 1;
+        board(["task", "done", taskIdOf(name)]);
+      },
+    },
+    async (h) => {
+      h.board(["use", "t-cap-bulk"]);
+      for (let i = 1; i <= 4; i += 1) h.seedTask(`题${i}`);
+      const out = await h.call("muteki_run", { challenge: "t-cap-bulk", limit: 4 });
+      assert.equal(out.stoppedReason, "empty");
+      assert.equal(out.dispatched.length, 4, "4 个任务都应在槽位释放后补派完成");
+      assert.ok(maxActive <= 2, `同时活跃 worker 不应超过宿主上限 2，实际 ${maxActive}`);
+      assert.equal(out.bulk.dropped, 0);
+    },
+  );
+  // 与宿主容量竞态：startActivation 直接抛 ACTIVATION_LIMIT_REACHED，也不能把整轮炸掉
+  let raced = false;
+  await withHarness(
+    {
+      config: { mode: "bulk", tier: "lite" },
+      worker: async ({ board, name }) => board(["task", "done", taskIdOf(name)]),
+      startActivationHook: async () => {
+        if (raced) return;
+        raced = true;
+        const err = new Error("subagent limit reached (active child limit: 2)");
+        err.code = "ACTIVATION_LIMIT_REACHED";
+        throw err;
+      },
+    },
+    async (h) => {
+      h.board(["use", "t-cap-race"]);
+      h.seedTask("一");
+      h.seedTask("二");
+      const out = await h.call("muteki_run", { challenge: "t-cap-race", limit: 2 });
+      assert.equal(out.stoppedReason, "empty");
+      assert.equal(out.dispatched.length, 2, "竞态抛错后任务应回 open 并重新补派");
+      const all = JSON.parse(h.board(["task", "list", "--status", "all", "--json"]).stdout);
+      assert.ok(all.every((row) => row.status === "done"), "两个任务最终都应 done");
+    },
+  );
+});
+
+test("v1.17.0: attended 容量满时等槽位再派；dispatch 遇容量满报友好错误", { skip: SKIP_REASON }, async () => {
+  await withHarness(
+    {
+      capacityLimit: 1,
+      worker: async ({ board, name }) => {
+        await sleep(60);
+        board(["task", "done", taskIdOf(name)]);
+      },
+    },
+    async (h) => {
+      h.board(["use", "t-cap-att"]);
+      h.seedTask("一");
+      h.seedTask("二");
+      const out = await h.call("muteki_run", { challenge: "t-cap-att", limit: 2, max_rounds: 1, max_minutes: 1 });
+      assert.equal(out.dispatched.length, 2, "容量 1 时第二个任务应等第一个结束再派");
+      assert.equal(out.stoppedReason, "empty");
+      const all = JSON.parse(h.board(["task", "list", "--status", "all", "--json"]).stdout);
+      assert.ok(all.every((row) => row.status === "done"));
+    },
+  );
+  await withHarness(
+    {
+      capacityLimit: 1,
+      workerDelayMs: 120,
+      worker: async () => {},
+    },
+    async (h) => {
+      h.board(["use", "t-cap-dispatch"]);
+      const first = await h.call("muteki_dispatch", { prompt: "占住唯一槽位" });
+      assert.equal(first.kind, "activation");
+      await assert.rejects(
+        () => h.call("muteki_dispatch", { prompt: "第二个", lane: "cap-lane" }),
+        /子代理并发已满/,
+      );
+      const lanes = h.board(["lanes"]).stdout;
+      assert.ok(!lanes.includes("cap-lane"), "容量满失败后 lane 应释放");
+      await h.activations[0].result;
+    },
+  );
+});
+
+test("v1.17.0: claim 后 startActivation 失败自动 reopen + 释放 lane，不留假 claimed", { skip: SKIP_REASON }, async () => {
+  let failOnce = true;
+  await withHarness(
+    {
+      worker: async ({ board, name }) => board(["task", "done", taskIdOf(name)]),
+      startActivationHook: async () => {
+        if (!failOnce) return;
+        failOnce = false;
+        throw new Error("boom-start");
+      },
+    },
+    async (h) => {
+      h.board(["use", "t-claim-rollback"]);
+      h.seedTask("会失败一次", "detail");
+      await assert.rejects(() => h.call("muteki_tick", { limit: 1 }), /boom-start/);
+      const rows = JSON.parse(h.board(["task", "list", "--status", "all", "--json"]).stdout);
+      assert.equal(rows[0].status, "open", "启动失败后任务必须回 open");
+      assert.equal(rows[0].owner, null, "owner 应清空");
+      const tick = await h.call("muteki_tick", { limit: 1 });
+      assert.equal(tick.dispatched.length, 1, "任务应能在下一次 tick 被重新派发");
+      assert.equal(tick.dispatched[0].taskId, 1);
+    },
+  );
+});
+
+test("v1.17.0: 同 owner 的孤儿 claimed 任务在 tick 前立即回收；worker 未 done 结束时自动 reopen", { skip: SKIP_REASON }, async () => {
+  await withHarness({ worker: async () => {} }, async (h) => {
+    h.board(["use", "t-orphan"]);
+    h.seedTask("孤儿任务");
+    assert.equal(h.board(["task", "claim", "1", "--owner", "parent-test"]).status, 0);
+    // 模拟中断留下的 claimed：tick 前不必等 30 分钟 reclaim，直接 reopen 并派发
+    const tick = await h.call("muteki_tick", { limit: 1 });
+    assert.equal(tick.dispatched.length, 1);
+    assert.equal(tick.dispatched[0].taskId, 1);
+    await h.activations[0].result;
+    await sleep(20);
+    // worker 没标 done：attended/tick 收尾自动 reopen（不是一直 claimed）
+    const rows = JSON.parse(h.board(["task", "list", "--status", "all", "--json"]).stdout);
+    assert.equal(rows[0].status, "open", "worker 结束未标 done 应自动 reopen");
+  });
+});
+
+test("v1.17.0: task add --lane 派单自动认领/释放，同 lane 任务串行执行", { skip: SKIP_REASON }, async () => {
+  let current = 0;
+  let maxSame = 0;
+  await withHarness(
+    {
+      config: { mode: "bulk", tier: "lite", poolSize: 2 },
+      worker: async ({ board, name }) => {
+        current += 1;
+        maxSame = Math.max(maxSame, current);
+        await sleep(80);
+        current -= 1;
+        board(["task", "done", taskIdOf(name)]);
+      },
+    },
+    async (h) => {
+      h.board(["use", "t-lane-serial"]);
+      h.board(["task", "add", "打接口-1", "--detail", "d", "--lane", "api-1"]);
+      h.board(["task", "add", "打接口-2", "--detail", "d", "--lane", "api-1"]);
+      const out = await h.call("muteki_run", { challenge: "t-lane-serial", limit: 2 });
+      assert.equal(out.dispatched.length, 2, "两个同 lane 任务都应最终派发");
+      assert.equal(maxSame, 1, "同 lane 两个任务不能并发");
+      const all = JSON.parse(h.board(["task", "list", "--status", "all", "--json"]).stdout);
+      assert.ok(all.every((row) => row.status === "done"));
+      assert.ok(!h.board(["lanes"]).stdout.includes("api-1"), "worker 结束后 lane 应自动释放");
+    },
+  );
+});
+
+test("v1.17.0: 会话级当前题隔离——另一会话切题不影响本会话 tick/run 读写的题", { skip: SKIP_REASON }, async () => {
+  await withHarness(
+    { worker: async ({ board, name }) => board(["task", "done", taskIdOf(name)]) },
+    async (h) => {
+      // 主控（parent-test）先跑一次 muteki_run 只为了写入本会话 current_challenge=t-mine
+      await h.call("muteki_run", { challenge: "t-mine", max_rounds: 1, max_minutes: 1 });
+      h.seedTask("我的任务"); // 无会话环境 → 全局当前题此时仍是 t-mine
+      // 另一个会话把全局当前题切成 t-other
+      process.env.DSH_SESSION_ID = "other-session";
+      try {
+        h.board(["use", "t-other"]);
+      } finally {
+        delete process.env.DSH_SESSION_ID;
+      }
+      assert.equal(h.board(["current"]).stdout.trim(), "t-other", "全局当前题已被别的会话切走");
+      const tick = await h.call("muteki_tick", { limit: 1 });
+      assert.equal(tick.challenge, "t-mine", "本会话应读自己的 current_challenge");
+      assert.equal(tick.dispatched.length, 1, "应派发 t-mine 队列里的任务，而不是 t-other");
+      assert.equal(tick.dispatched[0].taskId, 1);
+      // worker 提示词钉死本题
+      const prompt = h.activations[0].opts.prompt[0].text;
+      assert.ok(prompt.includes("$env:MUTEKI_CHALLENGE='t-mine';"), "worker 提示词应钉死题名");
+    },
+  );
+});
+
+test("v1.17.0: 真实 token 计量——sessionProjections.tokenUsage 计入 token-usage 成本，不再按墙钟", { skip: SKIP_REASON }, async () => {
+  await withHarness(
+    {
+      workerDelayMs: 80,
+      worker: async () => {},
+      tokenUsage: {
+        uncachedInputTokens: 1000000,
+        outputTokens: 1000000,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+    },
+    async (h) => {
+      h.board(["use", "t-token"]);
+      await h.call("muteki_dispatch", { prompt: "一步" });
+      await h.activations[0].result;
+      await sleep(20);
+      const row = costsOf(h).find((x) => x.engine === "dsh-subagent");
+      assert.ok(row, "应写入 dsh-subagent 成本行");
+      assert.equal(row.basis, "token-usage");
+      assert.ok(Math.abs(row.usdActual - 0.7) < 1e-9, `1M 输入 + 1M 输出应按默认费率 0.28+0.42=0.70，实际 ${row.usdActual}`);
+      assert.ok(Math.abs(row.usdEstimate - 7.0) < 1e-6, "estimate 口径按 estimateToActual=0.1 反推");
+      assert.equal(row.tokens.input, 1000000);
+      assert.equal(row.tokens.output, 1000000);
+      const wc = readFileSync(h.ledger("subagents.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .find((r) => r.kind === "worker-cost");
+      assert.ok(wc && wc.basis === "token-usage" && wc.tokens.output === 1000000);
+    },
+  );
+  // 投影为空/全 0 → 回落墙钟估算（老宿主不变）
+  await withHarness(
+    {
+      workerDelayMs: 60,
+      worker: async () => {},
+      tokenUsage: { uncachedInputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    },
+    async (h) => {
+      h.board(["use", "t-token-fallback"]);
+      await h.call("muteki_dispatch", { prompt: "一步" });
+      await h.activations[0].result;
+      await sleep(20);
+      const row = costsOf(h).find((x) => x.engine === "dsh-subagent");
+      assert.equal(row.basis, "estimate-time", "无 token 投影时回落墙钟估算");
+    },
+  );
+});
+
+test("v1.17.0: muteki_continue 续聊已结束 worker（冷恢复语义）与运行中 steer", { skip: SKIP_REASON }, async () => {
+  await withHarness({ worker: async () => {} }, async (h) => {
+    h.board(["use", "t-continue"]);
+    const d = await h.call("muteki_dispatch", { prompt: "第一步" });
+    await h.activations[0].result;
+    await sleep(10);
+    const c = await h.call("muteki_continue", { child_id: d.childId, message: "按 review 意见返工" });
+    const props = h.tools.get("muteki_continue").output.schema.properties;
+    for (const k of Object.keys(c)) assert.ok(props[k], `未声明的返回键：${k}`);
+    assert.equal(c.kind, "continue");
+    assert.equal(c.live, false);
+    assert.equal(c.challenge, "t-continue");
+    const msgs = h.sentMessages.get(d.childId);
+    assert.equal(msgs.length, 1);
+    const text = msgs[0].content[0].text;
+    assert.ok(text.includes("按 review 意见返工"));
+    assert.ok(text.includes("$env:MUTEKI_CHALLENGE='t-continue';"), "续聊消息也应钉死本题");
+    assert.ok(text.includes("[预算]"));
+    // 唤醒后的下一轮 subagent/end 会结束 pseudo 跟踪
+    h.emit("subagent/end", { id: d.childId, stopReason: "completed" });
+    await sleep(10);
+  });
+  await withHarness({ workerDelayMs: 150, worker: async () => {} }, async (h) => {
+    h.board(["use", "t-continue-live"]);
+    const d = await h.call("muteki_dispatch", { prompt: "长一点的一步" });
+    const c = await h.call("muteki_continue", { child_id: d.childId, message: "中途补充要求" });
+    assert.equal(c.live, true, "worker 仍在跑时应作为 steer 投递");
+    const msgs = h.sentMessages.get(d.childId);
+    assert.ok(msgs.some((m) => m.content[0].text.includes("中途补充要求")));
+    await h.activations[0].result;
+  });
+});

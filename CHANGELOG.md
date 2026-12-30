@@ -12,23 +12,37 @@
 
 ## [1.17.0] - 2026-12-30
 
-DSH 0.4.0-rc.1 兼容：预设去掉 0.4 已移除的 workflow / Ralph 工具行并平铺子代理工具，两个包的 `engines.dsh` 与 peer 范围覆盖 0.4.x；0.4.0-rc.1 实机验证通过。
+DSH 0.4.0-rc.1 兼容 + 0.4 能力落地：worker 子预设（禁递归/省上下文）、会话级当前题隔离、真实 token 计量、宿主并发容量容错、认领回滚/孤儿回收/自动 reopen、任务 lane、续聊工具 `muteki_continue`；persona 精简、去掉重复待办；工作台精简（账本快照栏与计价货币选项移除、机制保留，强度档位仅在靶场批量显示）。
 
 ### Changed
 
-- **预设模板适配 DSH 0.4**：0.4 移除了 workflow 与 Ralph 工具（`@deepseek-ai/dsh-tool-workflow` 包不再存在，旧预设模板在 0.4 上会整个加载失败）。`preset/preset-muteki.patch.yml` 删掉 `workflow-ptc` / `tool-workflow` / `tool-ralph` 三行，并把 `tool-subagent-control` / `tool-subagent` / `tool-subagent-fork` / `muteki-orchestrator` 从旧的 `delegation`（`isolate: workflowEngine`）组改为与 0.4 内置预设一致的平铺行；`tool-agent-team` 保持 `disabled: true`。
+- **预设模板适配 DSH 0.4**：0.4 移除了 workflow 与 Ralph 工具（`@deepseek-ai/dsh-tool-workflow` 包不再存在，旧预设模板在 0.4 上会整个加载失败）。`preset/preset-muteki.patch.yml` 删掉 `workflow-ptc` / `tool-workflow` / `tool-ralph` 三行，并把 `tool-subagent-control` / `tool-subagent` / `tool-subagent-fork` / `muteki-orchestrator` 从旧的 `delegation`（`isolate: workflowEngine`）组改为与 0.4 内置预设一致的平铺行；`tool-agent-team` 保持 `disabled: true`（注释更新为 Team 任务板与黑板 task 两套真相源）。
+- **worker 子预设（`agentPreset`）**：新增 `preset-muteki-worker`（id `muteki-worker`）与 `preset-muteki-writeup`（id `muteki-writeup`），只含基础解题/录制工具（pwsh/bash、fs、fs-search、jobs、skill、compaction、web），不含 `muteki_*` 编排与子代理工具；orchestrator 派单/审图默认传 `agentPreset`（writeup 角色走 writeup 子预设，可用 `workerPreset`/`writeupPreset` 改或置空）；老宿主不支持时自动回落继承主预设并留痕 `preset-fallback`。worker 不再继承主控 persona，结构上不能递归派单。
+- **persona 瘦身 + 去掉重复待办**：`preset-muteki` prefix 约 4000 字 → 约 1600 字（保留七条铁律短版、写题两段式交付与工具索引）；主预设移除 `planning`（plan-mode）与 `tool-todo` 行。
+- **真实 token 计量**：DSH 子代理在 `subagent/start` 抓住子会话，`subagent/end` 读 DSH 0.4 的 `tokenUsage` 会话投影（uncachedInput、output、cacheRead、cacheWrite）→ 按可配费率（默认 DeepSeek 公开价近似：$0.28 / $0.42 / $0.028 / $0.28 每百万 tokens）记入 `costs.json` 的 `basis: token-usage`（`usdActual` 真实口径、`usdEstimate` 按 `estimateToActual` 反推），并留痕 `subagents.jsonl` 的 `worker-cost`；写题 worker 等首解的空等不再按墙钟虚高。投影不可用/全 0 时回落墙钟 `estimate-time`（原行为）。新增配置 `tokenUsdPerMillionInput` / `Output` / `CacheRead` / `CacheWrite`。
+- **工作台 UI 精简**：移除「04 账本快照」栏的显示（`/api/muteki/ledger` 路由与 `totals/buckets/runs/costs` 记账机制保留）；移除「计价货币」切换选项，成本显示固定人民币（¥，按高级里的汇率换算）；「强度档位」默认隐藏，运行模式选到「靶场批量」时才展开；「当前生效意图」移入运行模式区常显；未批量时数字覆盖提示保留。
 - **宿主版本声明**：`muteki-preset`、`muteki-workbench` 的 `engines.dsh` 与全部 dsh peer 范围扩展为 `>=0.2.2-rc.3 <0.2.3-0 || >=0.3.0-rc.0 <0.4.0-0 || >=0.4.0-rc.0 <0.5.0-0`；`muteki-preset` 的 `peerDependencies` 去掉 0.4 已移除的 `@deepseek-ai/dsh-workflow-ptc` / `@deepseek-ai/dsh-tool-ralph`。
-- **bundle patch 重新生成**：`muteki-preset/cordis.patch.yml` 由 `scripts/sync_bundle.py` 按新模板重生成，不再引用已移除的 workflow / Ralph 插件。
+- **bundle patch 重新生成**：`muteki-preset/cordis.patch.yml` 由 `scripts/sync_bundle.py` 按新模板重生成，包含主预设与两个 worker 子预设，不再引用已移除的 workflow / Ralph 插件。
 
 ### Added
 
-- **兼容性回归**：`tests/test_bootstrap.mjs` 用宿主同款 `semver.satisfies(runtime, engines.dsh, { includePrerelease: true })` 校验两包在 0.4.0-rc.1 / 0.4.0-rc.2 / 0.4.0 / 0.3.0-rc.2 / 0.2.2-rc.3 均通过、0.5.0-rc.0 不通过；`tests/test_bundle_sync.py` 新增 `test_dsh04_compat`，并断言 bundle patch 不含 `dsh-workflow-ptc` / `dsh-tool-workflow` / `dsh-tool-ralph` / `workflowEngine`。
+- **会话级当前题隔离**：`board.py use` 按 `DSH_SESSION_ID`（或编排器传入的 `MUTEKI_SESSION_ID`）存本会话当前题并写全局键兜底，多会话共用工作区互不串题；orchestrator 所有 board.py 子进程调用显式带会话 id 与题名；所有 worker 提示词（solver、bulk、writeup、review、dispatch、continue）要求每条 board 命令用 `$env:MUTEKI_CHALLENGE='<题>'`（或 `--challenge`）钉死本题，不依赖子会话「当前题」。
+- **任务 lane**：`task add --lane <lane>`（`tasks.lane` 列，旧库自动迁移）；`dispatchTask` 派单前自动 claim（owner `parent.id#tN` 避免同主控续约冲突）、worker 结束自动 release，同 lane 任务串行；`task list` 文本/JSON 输出 lane。
+- **宿主并发容量容错**：新增 `capacityOf(parent)` 检查与 `ACTIVATION_LIMIT_REACHED` 结构化错误处理——bulk 满员等池内完成腾位、竞态抛错回收任务后等待重派；attended 等槽位（不超过 `max_minutes`，超时 `stoppedReason=capacity`）；`muteki_tick` 容量满本轮少派；`muteki_dispatch`/`muteki_review` 给友好错误并释放已认领 lane。
+- **认领回滚与孤儿回收**：claim 后 `startActivation` 失败（中断/重名/容量满）立即 `task reopen` + 释放 lane；tick 派出的 worker 结束未标 done 自动 reopen（run 轮间不自动 reopen，由 run `finally` 统一释放，避免重复重派饿死后面任务）；`muteki_run`/`muteki_tick` 开工先立即回收本会话 owner 名下、不在活跃列表里的孤儿 `claimed`（再跑 30 分钟 reclaim 兜底）。
+- **`muteki_continue`（续聊返工）**：`child_id` + `message`，用 `subagents.sendMessage` 续聊已有 worker（同一子会话上下文 / 冷恢复；运行中作为 steer），默认沿用上次 cwd/题名，受额度闸门与记账约束，消息自动带预算行与钉题纪律；用于 Review 返工、补充证据、写题补录。
+- **兼容性与功能回归**：`tests/test_bootstrap.mjs` 用宿主同款 `semver.satisfies(runtime, engines.dsh, { includePrerelease: true })` 校验两包在 0.4.0-rc.1 / 0.4.0-rc.2 / 0.4.0 / 0.3.0-rc.2 / 0.2.2-rc.3 通过、0.5.0-rc.0 不通过；`tests/test_bundle_sync.py` 新增 `test_dsh04_compat` 与 worker 子预设/persona 测试；`tests/test_board.py` 新增会话级当前题与任务 lane 4 例；`tests/test_orchestrator.mjs` 新增 v1.17.0 9 例（子预设/回落、bulk/attended/dispatch 容量、认领回滚、孤儿回收/自动 reopen、lane 串行、会话隔离、token 计量、续聊）；`tests/test_workbench.mjs` 新增前端结构测试。
+
+### Fixed
+
+- **认领后启动失败卡 claimed**：`dispatchTask` 在 claim 与 `startActivation` 之间没有回滚，用户中断/宿主拒绝（重名、容量满）时任务留在 claimed（实跑 t6 现象）→ 现在 catch 立即 `reopen` + 释放 lane，并清理 `pendingChallenges` 占位。
+- **哨兵重武装空 baseline 崩溃**：上一轮最后 worker 收尾 `stopWatch()` 与新派单 `armWatch()` 竞态时 `watchBaseline` 已为 null，`armWatch` 读 `.size` 抛错 → 条件补 `watchBaseline === null` 重新快照。
 
 ### 回归
 
-- Python 181（含新增 `test_dsh04_compat`）；node 120（orchestrator 89 + workbench 25 + bootstrap 6），均在 0.4.0-rc.1 宿主包上通过。orchestrator 的 bulk 补位时序用例在本机高负载下超时一次（改前插件同跑同样失败，属环境性），重跑 89/89 通过。
+- Python 186（含新增 4 例会话/lane 测试、1 例 worker 子预设/persona 测试与既有写题/docx 等）；node 130（orchestrator 98 + workbench 26 + bootstrap 6），均在 0.4.0-rc.1 宿主包上跑。orchestrator 的 bulk 补位时序用例在高负载下偶发超时（改前插件同样，属环境性）。
 - 0.4.0-rc.1 宿主启动核验：临时 profile 下手动安装与 bundle 两条路径的 web 运行时均启动成功，`agentPresets` 里 `muteki` 为 `broken: false`，composition 23/22 个模块、无 leaked services；bundle 路径 bootstrap 在临时 DSH_HOME 正常铺设技能与 config。
-- 0.4.0-rc.1 实机（DSH Desktop 完整重启，live 手动安装 profile）：「Muteki 蜂群」预设加载正常、5 个 `muteki_*` 工具齐全；黑板与证据捕获生效（pwsh 探针 → `artifact list` 新 a-id 含探针文本）；真实派单冒烟 `muteki_run` 正常返回 `empty`、任务 done、`subagents.jsonl` 记到 start / end(completed)、新证据入库；工作台页签与设置/账本快照正常渲染（`demo-dsh04-20261230` 派单 1 条入账）。
+- 0.4.0-rc.1 实机（DSH Desktop 完整重启，live 手动安装 profile）：1.17.0 适配阶段验收通过——预设加载正常、`muteki_*` 工具齐全、黑板/证据捕获生效、真实派单冒烟与工作台页签/设置/账本快照渲染正常；本次新增的 worker 子预设/容量/token 计量/续聊等实机复验见 release 说明。
 
 ---
 

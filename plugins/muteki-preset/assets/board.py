@@ -130,7 +130,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     owner      TEXT,
     priority   INTEGER NOT NULL DEFAULT 2,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    lane       TEXT
 );
 CREATE TABLE IF NOT EXISTS reviews (
     id         INTEGER PRIMARY KEY,
@@ -280,6 +281,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute(
                 f"ALTER TABLE {table} ADD COLUMN challenge TEXT NOT NULL DEFAULT 'legacy'"
             )
+    task_cols = _columns(conn, "tasks")
+    if task_cols and "lane" not in task_cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN lane TEXT")
 
     # 3) flags / claims 需要 (challenge, ...) 复合唯一，旧表重建
     flag_cols = _columns(conn, "flags")
@@ -344,10 +348,26 @@ def _migrate(conn: sqlite3.Connection) -> None:
     )
 
 
+def current_session_id() -> str:
+    """本进程所属 DSH 会话 id：编排器显式传 MUTEKI_SESSION_ID，shell 工具由宿主注入 DSH_SESSION_ID。"""
+    for key in ("MUTEKI_SESSION_ID", "DSH_SESSION_ID"):
+        value = os.environ.get(key)
+        if value and value.strip():
+            return value.strip()
+    return ""
+
+
 def current_challenge(conn: sqlite3.Connection) -> str:
     env = os.environ.get("MUTEKI_CHALLENGE")
     if env and env.strip():
         return env.strip()
+    sid = current_session_id()
+    if sid:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key=?", (f"current_challenge:session:{sid}",)
+        ).fetchone()
+        if row:
+            return str(row["value"])
     row = conn.execute(
         "SELECT value FROM meta WHERE key='current_challenge'"
     ).fetchone()
@@ -355,11 +375,22 @@ def current_challenge(conn: sqlite3.Connection) -> str:
 
 
 def set_challenge(conn: sqlite3.Connection, name: str) -> None:
+    sid = current_session_id()
+    if sid:
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+            (f"current_challenge:session:{sid}", name),
+        )
+    # 仍写全局键：给没有会话环境变量的手动 CLI / 旧调用方兜底；会话内读取优先自己的键。
     conn.execute(
         "INSERT OR REPLACE INTO meta (key, value) VALUES ('current_challenge', ?)",
         (name,),
     )
-    record(conn, "challenge_switched", {"challenge": name})
+    record(
+        conn,
+        "challenge_switched",
+        {"challenge": name, **({"session": sid} if sid else {})},
+    )
 
 
 def _scope(conn: sqlite3.Connection, all_flag: bool = False) -> tuple[str, list]:
@@ -1291,18 +1322,19 @@ def cmd_task(args: argparse.Namespace) -> int:
     if action == "add":
         owner = args.owner or os.environ.get("MUTEKI_BOARD_OWNER") or None
         priority = max(1, min(3, args.priority))
+        lane = (getattr(args, "lane", None) or "").strip() or None
         cur = conn.execute(
-            "INSERT INTO tasks (challenge, title, detail, status, owner, priority, created_at, updated_at) "
-            "VALUES (?, ?, ?, 'open', ?, ?, ?, ?)",
-            (ch, args.title, args.detail, owner, priority, now(), now()),
+            "INSERT INTO tasks (challenge, title, detail, status, owner, priority, created_at, updated_at, lane) "
+            "VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?)",
+            (ch, args.title, args.detail, owner, priority, now(), now(), lane),
         )
         tid = cur.lastrowid
         commit_with_event(
             conn,
             "task_added",
-            {"challenge": ch, "id": tid, "title": args.title, "priority": priority},
+            {"challenge": ch, "id": tid, "title": args.title, "priority": priority, **({"lane": lane} if lane else {})},
         )
-        print(f"已加入任务队列（{ch}）：t{tid} {args.title}")
+        print(f"已加入任务队列（{ch}）：t{tid} {args.title}" + (f"（lane={lane}）" if lane else ""))
         return 0
     if action == "list":
         if args.status == "all":
@@ -1324,7 +1356,8 @@ def cmd_task(args: argparse.Namespace) -> int:
             return 0
         for row in rows:
             owner = f"  归 {row['owner']}" if row["owner"] else ""
-            print(f"- t{row['id']} [{row['status']}] p{row['priority']} {row['title']}{owner}")
+            lane = f"  lane={row['lane']}" if row["lane"] else ""
+            print(f"- t{row['id']} [{row['status']}] p{row['priority']} {row['title']}{owner}{lane}")
             if row["detail"]:
                 print(f"  {short(row['detail'], 240)}")
         return 0
@@ -2719,6 +2752,7 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--detail", default=None)
     q.add_argument("--priority", type=int, default=2, help="1 低 / 2 中 / 3 高")
     q.add_argument("--owner", default=None)
+    q.add_argument("--lane", default=None, help="可选资源 lane：派单时自动认领与释放，同一 lane 同时只允许一个执行者")
     q.set_defaults(func=cmd_task)
     q = task_sub.add_parser("list", help="列出任务")
     q.add_argument(

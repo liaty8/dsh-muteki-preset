@@ -10,15 +10,12 @@
 - **入口两处**：会话头部「Muteki 蜂群」标签旁的「工作台」胶囊按钮（`conversation.session.header.actions`
   slot，独立 id、不 shadow 官方预设标签，非 muteki 会话不渲染），点击即展开右侧栏并切到工作台页签；
   或直接在右侧栏页签列表里开「Muteki 工作台」。
-- **档位按钮，不拉滑杆**：强度用「稳妥 / 推荐 / 全力」三个按钮一键套用推荐值；
-  **点档位即自动切到靶场批量**并写入 `mode=bulk` + `tier`（safe/rec/full → lite/standard/max），
-  不会留下「选了档位却仍跑 attended」的错位。模式（人主导/无人值守/靶场批量）为卡片按钮，
-  切离 bulk 自动清 tier；首开默认人主导 + 跟随预设（推荐仅 badge 标示）。
-  非批量却带数字覆盖时显示琥珀提示（并发池不启用、数字仅作额度覆盖）。
-  每个按钮带摘要与**白字悬浮提示**；逐项数字微调、成本口径、汇率收在「高级」折叠里，一般不用动。
-- **计价货币切换（默认人民币）**：DSH/DeepSeek 按 CNY 计费，UI 默认 ¥ 显示；一键切 $ 美元。
-  推荐档位按 **DeepSeek 实际口径**（costBasis=actual）标定，量级真实（¥18/36/72 每小时档）；
-  账本显示 DeepSeek 估算（usdActual）。计价货币旁常驻免责提示：**价格预算仅为估算，不代表实际使用。**
+- **模式卡片**：运行模式（人主导 / 无人值守 / 靶场批量）三选一，另有「跟随配置」；
+  首开默认人主导 + 跟随预设。**强度档位默认隐藏，只有选到「靶场批量」时才展开**；
+  档位（稳妥 / 推荐 / 全力）一键套用推荐值并写入 `mode=bulk` + `tier`（safe/rec/full → lite/standard/max），
+  切离 bulk 自动清 tier。每个按钮带摘要与**白字悬浮提示**；逐项数字微调、成本口径、汇率收在「高级」折叠里，一般不用动。
+- **显示货币固定人民币**（¥，按「高级」里的汇率换算）；计价货币切换选项已移除。
+  常驻免责提示：**价格预算仅为估算，不代表实际使用。**
 - **其它模型**：Claude CLI 等按 estimate-anthropic 口径、DSH 子代理按墙钟估算，不做逐模型定价；
   高级里可切成本口径（estimate/actual）。
 - **差异化保存按钮**：渐变胶囊「保存并应用」，有改动才亮、成功闪绿「✓ 已应用」、无改动禁用；
@@ -39,13 +36,13 @@
   开启后 orchestrator 在每次派单的 worker 提示词里追加录制要求：关键节点用 DSH 电脑操控（`cua_run_code`）截窗口图，
   不可用退回 ego 浏览器（`ego_screenshot`）或 chrome-use，用 `board.py writeup add` 把真实截图 + 人话说明记入时间线；
   收尾 `board.py writeup build` 拼成带图 Word 题解 `writeup-<题>.docx`（截图内嵌、正文四号、图注居中；`--format md` 出 Markdown；详见技能 `muteki-board` 的 Writeup 章节）。bulk 批量模式不追加。
-- **账本快照**：按题卡片显示派单次数 / DeepSeek 估算成本（¥/$）/ 剩余令牌 + 令牌条，5 秒轮询。
+- **账本快照显示已移除**：右侧栏不再显示「账本快照」一栏（旧题记录会把侧栏拉得很长）；**账本机制保留**——`/api/muteki/ledger` 路由、`totals.json` / `buckets.json` / `runs.json` / `costs.json` 记账与工具返回的 `quota` 明细都不变。
 
 ## 结构
 
 | 文件 | 作用 |
 |---|---|
-| `server.mjs` | `ctx.inject(["webServer","connection"])` 等服务就绪后 `webServer.register` 挂 `/api/muteki/settings`（GET/POST，白名单过滤）、`/api/muteki/ledger` 与 `/api/muteki/flags`（读 `flags.jsonl` 尾部，供首解即报横幅）；每个 handler 先走 `connection.requestRejection(req)`（Host/Origin 围栏 + 浏览器登录态），被拒 401/403 不触达读写。**不能直读 `ctx.webServer`**：cordis 服务未 inject 时拿不到，会静默丢路由（实机 404 的根因） |
+| `server.mjs` | `ctx.inject(["webServer","connection"])` 等服务就绪后 `webServer.register` 挂 `/api/muteki/settings`（GET/POST，白名单过滤）、`/api/muteki/ledger`（账本机制保留，UI 不再显示）、`/api/muteki/flags`（读 `flags.jsonl` 尾部，供首解即报横幅）；每个 handler 先走跨域围栏（0.3 `connection.admit` / 旧 `requestRejection`；Host/Origin 判定），被拒 401/403 不触达读写。**不能直读 `ctx.webServer`**：cordis 服务未 inject 时拿不到，会静默丢路由（实机 404 的根因） |
 | `client.js` | 浏览器半：`sidebarRightTabs.register` + `sidebar.right.pane.tab` slot 注册页签；自动开 pane 监听 |
 | `cordis.patch.yml` | 包自带 bundle patch：自挂服务端插件（`enabled` 可关） |
 | `package.json` | `dsh.bundle.patch` + `dsh.client`（platform web，inject sidebar-right / subagent UI） |

@@ -404,3 +404,19 @@ test("workbench: settings 白名单含 writeup（开=true 落盘、字符串可 
     assert.equal("writeup" in JSON.parse(readFileSync(join(s.storageDir, "settings.json"), "utf8")), false);
   });
 });
+
+test("workbench: 前端移除账本快照栏与计价货币选项，强度档位仅 bulk 显示（服务端账本路由保留）", { skip: SKIP_REASON }, async () => {
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const src = readFileSync(fileURLToPath(new URL("../plugins/muteki-workbench/client.js", import.meta.url)), "utf8");
+  assert.ok(!src.includes("/api/muteki/ledger"), "前端不应再请求账本快照接口");
+  assert.ok(!src.includes("mw-stats"), "账本快照卡片样式应移除");
+  assert.ok(!src.includes('"计价货币"'), "计价货币选项应移除");
+  assert.ok(!src.includes("draft.currency"), "前端不应再读写 currency 字段");
+  const idx02 = src.indexOf('"02"), "强度档位"');
+  assert.ok(idx02 > 0, "强度档位段应存在（bulk 下渲染）");
+  const guard = src.slice(Math.max(0, idx02 - 220), idx02);
+  assert.ok(guard.includes('draft.mode === "bulk"'), "强度档位应只在 mode=bulk 时条件渲染");
+  // 保留人民币固定显示提示（sym 固定 ¥）
+  assert.ok(src.includes('var sym = "¥"'));
+});

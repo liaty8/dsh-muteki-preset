@@ -1,5 +1,5 @@
 // muteki-workbench 浏览器半：右侧栏「Muteki 工作台」页签。
-// 档位按钮（默认推荐值）+ 模式卡片 + 开关 + 差异化保存按钮 + 悬浮提示 + 实时账本。
+// 模式卡片 + 靶场批量下的档位按钮 + 开关 + 差异化保存按钮 + 悬浮提示（账本快照与计价货币选项已从 UI 移除，账本机制保留）。
 // 覆盖写 storageDir/settings.json → POST /api/muteki/settings（orchestrator 运行时生效，不用重启）。
 // 契约对照 @adwmc/helm-d client.js：sidebarRightTabs.register + sidebar.right.pane.tab slot。
 window.__ModuleLoader__.load({
@@ -109,18 +109,6 @@ window.__ModuleLoader__.load({
       ".mw-save.done{background:linear-gradient(135deg,var(--green),var(--acid));box-shadow:0 8px 26px -10px var(--green)}",
       ".mw-dirty{font:11px ui-monospace,monospace;color:var(--amber);white-space:nowrap}",
       ".mw-dirty.clean{color:var(--faint)}",
-      ".mw-stats{display:grid;gap:8px}",
-      ".mw-stat{border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:9px 12px;transition:border-color .16s}",
-      ".mw-stat:hover{border-color:var(--violet)}",
-      ".mw-stat .ch{font:700 12px ui-monospace,monospace;color:var(--text);display:flex;align-items:center;gap:8px}",
-      ".mw-stat .ch .tag{font:700 9px/1 ui-monospace,monospace;color:var(--magenta);border:1px solid color-mix(in srgb,var(--magenta) 50%,transparent);border-radius:4px;padding:2px 5px}",
-      ".mw-stat .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px}",
-      ".mw-stat .cell .k{font-size:10px;color:var(--faint)}",
-      ".mw-stat .cell .v{font:700 13px ui-monospace,monospace;color:var(--cyan)}",
-      ".mw-stat .cell .v.cost{color:var(--amber)}",
-      ".mw-stat .cell .v.tok{color:var(--green)}",
-      ".mw-bar{height:3px;border-radius:2px;background:var(--overlay);margin-top:7px;overflow:hidden}",
-      ".mw-bar i{display:block;height:100%;background:linear-gradient(90deg,var(--green),var(--cyan));border-radius:2px;transition:width .4s}",
       ".mw-empty{color:var(--faint);font-size:12px;border:1px dashed var(--line);border-radius:12px;padding:14px;text-align:center}",
       ".mw-note{margin-top:8px;font-size:11px;color:var(--amber);display:flex;gap:6px;align-items:flex-start;line-height:1.5}",
       ".mw-note::before{content:'⚠';flex:none}",
@@ -235,7 +223,6 @@ window.__ModuleLoader__.load({
       // 首解门槛三档；非法/缺省回落 evidence（与 orchestrator 同默认）。
       if (o.firstSolveGate === "any" || o.firstSolveGate === "accepted" || o.firstSolveGate === "evidence") out.firstSolveGate = o.firstSolveGate;
       out.autoOpenPane = o.autoOpenPane !== false;
-      out.currency = o.currency === "USD" ? "USD" : "CNY";
       out.usdToCny = Number(o.usdToCny) > 0 ? Number(o.usdToCny) : 7.2;
       if (o.costBasis === "actual" || o.costBasis === "estimate") out.costBasis = o.costBasis;
       NUMKEYS.forEach(function (k) {
@@ -292,8 +279,6 @@ window.__ModuleLoader__.load({
       var stored = loaded[0], setStored = loaded[1];
       var d = React.useState(null);
       var draft = d[0], setDraft = d[1];
-      var l = React.useState(null);
-      var ledger = l[0], setLedger = l[1];
       var sv = React.useState("idle");
       var saveState = sv[0], setSaveState = sv[1];
       var fg = React.useState([]);
@@ -317,16 +302,13 @@ window.__ModuleLoader__.load({
             setStored(s);
             setDraft(function (prev) {
               if (prev) return prev; // 已有草稿不覆盖
-              var base = { mode: s.mode || "attended", autoOpenPane: s.autoOpenPane !== false, flagAlert: s.flagAlert === true, writeup: s.writeup === true, firstSolveGate: (s.firstSolveGate === "any" || s.firstSolveGate === "accepted") ? s.firstSolveGate : "evidence", currency: s.currency === "USD" ? "USD" : "CNY", usdToCny: Number(s.usdToCny) > 0 ? Number(s.usdToCny) : 7.2 };
+              var base = { mode: s.mode || "attended", autoOpenPane: s.autoOpenPane !== false, flagAlert: s.flagAlert === true, writeup: s.writeup === true, firstSolveGate: (s.firstSolveGate === "any" || s.firstSolveGate === "accepted") ? s.firstSolveGate : "evidence", usdToCny: Number(s.usdToCny) > 0 ? Number(s.usdToCny) : 7.2 };
               if (s.tier) base.tier = s.tier;
               if (hasNums(s)) { NUMKEYS.forEach(function (k) { if (s[k] !== undefined) base[k] = s[k]; }); if (s.costBasis) base.costBasis = s.costBasis; }
               // 无覆盖时默认「人主导 + 跟随预设」：推荐档只以 badge 标示，
               // 点选档位才写入 mode=bulk，避免「选了档位却仍跑 attended」的静默陷阱。
               return base;
             });
-          }).catch(function () {});
-          fetchJson("/api/muteki/ledger").then(function (j) {
-            if (alive && j && j.ok) setLedger(j.data);
           }).catch(function () {});
         }
         load();
@@ -449,9 +431,8 @@ window.__ModuleLoader__.load({
       var numsTier = tierOf(draft);
       var activeTier = draft.mode === "bulk" ? numsTier : "follow";
       var rate = Number(draft.usdToCny) > 0 ? Number(draft.usdToCny) : 7.2;
-      var isCny = draft.currency !== "USD";
-      var sym = isCny ? "¥" : "$";
-      function money(usd) { return isCny ? Number(usd) * rate : Number(usd); }
+      var sym = "¥";
+      function money(usd) { return Number(usd) * rate; }
       var dirty = stored ? JSON.stringify(normalize(draft)) !== JSON.stringify(normalize(stored)) : true;
 
       function save() {
@@ -469,22 +450,12 @@ window.__ModuleLoader__.load({
         }).catch(function () { setSaveState("idle"); });
       }
 
-      var totals = (ledger && ledger.totals) || {};
-      var buckets = (ledger && ledger.buckets) || {};
-      var chalKeys = Object.keys(totals);
-      var maxTok = 1;
-      chalKeys.forEach(function (c) {
-        var b = buckets[c];
-        var t = b && typeof b.tokens === "number" ? b.tokens : (typeof b === "number" ? b : 0);
-        if (t > maxTok) maxTok = t;
-      });
-
       return h("div", { className: "mw-root" },
         h("div", { className: "mw-scroll" },
         h("div", { className: "mw-sec", style: { animationDelay: "0ms" } },
           h("div", { className: "mw-eyebrow" }, h("span", { className: "mw-dot" }), "MUTEKI · SWARM CONSOLE"),
           h("div", { className: "mw-title" }, "蜂群工作台"),
-          h("div", { className: "mw-sub" }, "选档位即可，无需理解每个数字；保存后下一次派单立即生效，不用重启。"),
+          h("div", { className: "mw-sub" }, "选模式即可；强度档位在「靶场批量」下展开。保存后下一次派单立即生效，不用重启。"),
         ),
 
         flagAlertOn && flags.length > 0
@@ -531,31 +502,33 @@ window.__ModuleLoader__.load({
           })),
           h(Tip, { text: "不写 mode 覆盖，沿用 profile 配置里的 mode（当前多为 attended）。" },
             h("button", { className: "mw-follow" + (draft.mode === "" ? " on" : ""), onClick: function () { setMode(""); } }, "跟随配置")),
-        ),
-
-        h("div", { className: "mw-sec", style: { animationDelay: "120ms" } },
-          h("div", { className: "mw-sec-h" }, h("span", { className: "idx" }, "02"), "强度档位", h("span", { className: "hint" }, "点档位 = 切到靶场批量并套用推荐值")),
-          h("div", { className: "mw-tiers" }, BUNDLES.map(function (b) {
-            return h(Tip, { key: b.id, text: b.name + "档：" + b.desc + "。点击即切到靶场批量模式。并发 " + b.v.poolSize + "、回填 " + b.v.maxRunsPerHour + " 单/h、成本墙 " + sym + money(b.v.maxCostUsdPerHour).toFixed(0) + "/h、整批 " + sym + money(b.v.maxCostUsdPerChallenge).toFixed(0) + "。" },
-              h("button", {
-                className: "mw-tier" + (activeTier === b.id ? " on" : ""),
-                style: { "--ac": b.ac },
-                onClick: function () { applyTier(b); },
-              },
-                h("div", { className: "nm" }, b.name, b.badge ? h("span", { className: "badge" }, b.badge) : null),
-                h("div", { className: "ds" }, b.desc),
-                h("div", { className: "nums" }, "并发 " + b.v.poolSize + " · " + sym + money(b.v.maxCostUsdPerHour).toFixed(0) + "/h")));
-          })),
-          h("div", { style: { marginTop: 8, display: "flex", gap: 8, alignItems: "center" } },
-            h(Tip, { text: "清除所有数字覆盖与档位标记，回到 mode 预设的默认额度。" },
-              h("button", { className: "mw-follow" + (!hasNums(draft) ? " on" : ""), onClick: clearNums }, "跟随预设")),
-            numsTier === "custom" ? h("span", { className: "mw-dirty" }, "自定义中") : null),
           hasNums(draft) && draft.mode !== "bulk"
             ? h("div", { className: "mw-note" },
-                "当前不是靶场批量：并发池不启用，上面的数字只作为额度/并发覆盖生效。点任一档位可一键进入批量。")
+                "当前不是靶场批量：并发池不启用，数字覆盖只作额度/并发参考；切到「靶场批量」才会展开强度档位与并发池。")
             : null,
           h("div", { className: "mw-readout" }, "当前生效意图 → ", h("b", null, (draft.mode === "bulk" ? "靶场批量 · " : draft.mode === "unattended" ? "无人值守 · " : draft.mode === "attended" ? "人主导 · " : "跟随配置 · ") + fmtNums(draft, money, sym))),
         ),
+
+        draft.mode === "bulk"
+          ? h("div", { className: "mw-sec", style: { animationDelay: "90ms" } },
+              h("div", { className: "mw-sec-h" }, h("span", { className: "idx" }, "02"), "强度档位", h("span", { className: "hint" }, "仅靶场批量显示 · 点档位套用推荐值")),
+              h("div", { className: "mw-tiers" }, BUNDLES.map(function (b) {
+                return h(Tip, { key: b.id, text: b.name + "档：" + b.desc + "。并发 " + b.v.poolSize + "、回填 " + b.v.maxRunsPerHour + " 单/h、成本墙 " + sym + money(b.v.maxCostUsdPerHour).toFixed(0) + "/h、整批 " + sym + money(b.v.maxCostUsdPerChallenge).toFixed(0) + "。" },
+                  h("button", {
+                    className: "mw-tier" + (activeTier === b.id ? " on" : ""),
+                    style: { "--ac": b.ac },
+                    onClick: function () { applyTier(b); },
+                  },
+                    h("div", { className: "nm" }, b.name, b.badge ? h("span", { className: "badge" }, b.badge) : null),
+                    h("div", { className: "ds" }, b.desc),
+                    h("div", { className: "nums" }, "并发 " + b.v.poolSize + " · " + sym + money(b.v.maxCostUsdPerHour).toFixed(0) + "/h")));
+              })),
+              h("div", { style: { marginTop: 8, display: "flex", gap: 8, alignItems: "center" } },
+                h(Tip, { text: "清除所有数字覆盖与档位标记，回到 mode 预设的默认额度。" },
+                  h("button", { className: "mw-follow" + (!hasNums(draft) ? " on" : ""), onClick: clearNums }, "跟随预设")),
+                numsTier === "custom" ? h("span", { className: "mw-dirty" }, "自定义中") : null),
+            )
+          : null,
 
         h("div", { className: "mw-sec", style: { animationDelay: "180ms" } },
           h("div", { className: "mw-sec-h" }, h("span", { className: "idx" }, "03"), "行为"),
@@ -599,17 +572,10 @@ window.__ModuleLoader__.load({
                 role: "switch", "aria-checked": !!draft.writeup,
                 onClick: function () { set("writeup", !draft.writeup); },
               }))),
-          h("div", { className: "mw-row", style: { marginTop: 8 } },
-            h("div", null, h("div", { className: "lb" }, "计价货币"), h("div", { className: "ds" }, "DSH/DeepSeek 按人民币计费；内部估算仍为美元标价，按汇率换算显示")),
-            h("div", { style: { marginLeft: "auto", display: "flex", gap: 6 } },
-              h(Tip, { text: "以人民币显示成本墙与账本（1 USD ≈ " + rate + " CNY）。" },
-                h("button", { className: "mw-follow" + (isCny ? " on" : ""), style: { marginTop: 0 }, onClick: function () { set("currency", "CNY"); } }, "¥ 人民币")),
-              h(Tip, { text: "以美元显示（Anthropic 标价口径）。" },
-                h("button", { className: "mw-follow" + (!isCny ? " on" : ""), style: { marginTop: 0 }, onClick: function () { set("currency", "USD"); } }, "$ 美元")))),
           h("div", { className: "mw-note" }, "价格预算仅为估算，不代表实际使用。"),
         ),
 
-        h("div", { className: "mw-sec", style: { animationDelay: "240ms" } },
+        h("div", { className: "mw-sec", style: { animationDelay: "210ms" } },
           h("details", { className: "mw-adv" },
             h("summary", null, "高级 · 逐项微调（一般不用动）"),
             h("div", { className: "body" }, NUM_FIELDS.map(function (f) {
@@ -625,16 +591,16 @@ window.__ModuleLoader__.load({
                     var raw = e.target.value;
                     if (raw === "") { set(f.key, ""); return; }
                     var n = Number(raw);
-                    set(f.key, isCost && isCny ? n / rate : n);
+                    set(f.key, isCost ? n / rate : n);
                   },
                 }));
-            }).concat(isCny ? [h("label", { className: "mw-num", key: "rate" },
+            }).concat([h("label", { className: "mw-num", key: "rate" },
               h("span", { className: "lb" }, "汇率 USD→CNY"),
               h("input", {
                 type: "number", name: "usdToCny", min: 1, max: 20, step: 0.1,
                 value: draft.usdToCny === undefined ? 7.2 : draft.usdToCny,
                 onChange: function (e) { set("usdToCny", e.target.value === "" ? 7.2 : Number(e.target.value)); },
-              }))] : []).concat([
+              }))]).concat([
               h("label", { className: "mw-num", key: "basis" },
                 h("span", { className: "lb" }, "成本口径"),
                 h("select", {
@@ -647,23 +613,6 @@ window.__ModuleLoader__.load({
               h("div", { className: "mw-span", key: "modelnote" },
                 "其它模型（Claude CLI 等）按 estimate-anthropic 口径记账、DSH 子代理按墙钟估算，不做逐模型定价；口径只影响闸门与显示比哪个数。"),
             ])))),
-
-        h("div", { className: "mw-sec", style: { animationDelay: "300ms" } },
-          h("div", { className: "mw-sec-h" }, h("span", { className: "idx" }, "04"), "账本快照", h("span", { className: "hint" }, "5 秒刷新")),
-          chalKeys.length === 0
-            ? h("div", { className: "mw-empty" }, "还没有派单记录；跑一把 muteki_run 后这里会按题显示花费与令牌。")
-            : h("div", { className: "mw-stats" }, chalKeys.map(function (c) {
-                var t = totals[c] || {};
-                var b = buckets[c];
-                var tok = b && typeof b.tokens === "number" ? b.tokens : (typeof b === "number" ? b : 0);
-                return h("div", { className: "mw-stat", key: c },
-                  h("div", { className: "ch" }, c, h("span", { className: "tag" }, "题")),
-                  h("div", { className: "grid" },
-                    h("div", { className: "cell" }, h("div", { className: "k" }, "派单"), h("div", { className: "v" }, t.runs || 0)),
-                    h("div", { className: "cell" }, h("div", { className: "k" }, "DeepSeek 估算"), h("div", { className: "v cost" }, sym + money(t.usdActual !== undefined ? t.usdActual : (t.usdEstimate || 0) * 0.1).toFixed(2))),
-                    h("div", { className: "cell" }, h("div", { className: "k" }, "剩余令牌"), h("div", { className: "v tok" }, Math.round(tok)))),
-                  h("div", { className: "mw-bar" }, h("i", { style: { width: Math.max(4, Math.min(100, (tok / maxTok) * 100)) + "%" } })));
-              }))),
         ),
 
         h("div", { className: "mw-savebar" },

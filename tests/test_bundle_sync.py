@@ -40,8 +40,41 @@ class TestBundleSync(unittest.TestCase):
         self.assertIn("id: tool-subagent-control", patch)
         self.assertIn("id: tool-subagent-fork", patch)
         self.assertIn("id: muteki-orchestrator", patch)
+        self.assertIn("id: preset-muteki-worker", patch)
+        self.assertIn("id: preset-muteki-writeup", patch)
         for placeholder in ("{{PYTHON}}", "{{BOARD_PY}}", "{{STORAGE_DIR}}", "{{CLAUDE_BIN}}", "{{CLAUDE_CONFIG_DIR}}"):
             self.assertNotIn(placeholder, patch, f"bundle patch 不应含安装期占位符 {placeholder}")
+
+    def test_worker_presets_and_slim_persona(self):
+        """v1.17.0：worker/writeup 子预设不含编排/子代理工具；主预设去掉 todo/plan-mode；persona 瘦身。"""
+        import yaml
+
+        class Loader(yaml.SafeLoader):
+            pass
+
+        Loader.add_multi_constructor("tag:yaml.org,2002:js", lambda loader, _suffix, node: "JS:" + str(loader.construct_scalar(node)))
+        template = (ROOT / "preset" / "preset-muteki.patch.yml").read_text(encoding="utf-8")
+        data = yaml.load(template, Loader=Loader)
+        rows = {row["id"]: row for row in data[0]["insert"]}
+        self.assertEqual(set(rows), {"preset-muteki", "preset-muteki-worker", "preset-muteki-writeup"})
+
+        main_ids = [p["id"] for p in rows["preset-muteki"]["config"]["plugins"]]
+        self.assertNotIn("planning", main_ids, "plan-mode 已从 Muteki 主预设移除")
+        self.assertNotIn("tool-todo", main_ids, "tool-todo 已从 Muteki 主预设移除")
+        self.assertIn("muteki-orchestrator", main_ids)
+        persona = rows["preset-muteki"]["config"]["plugins"][0]["config"]["prefix"]
+        self.assertLess(len(persona), 2500, f"persona 应瘦身到 2500 字以内，实际 {len(persona)}")
+        self.assertIn("muteki_run", persona)
+        self.assertIn("[writeup]", persona)
+
+        for pid, expected in (("preset-muteki-worker", "muteki-worker"), ("preset-muteki-writeup", "muteki-writeup")):
+            cfg = rows[pid]["config"]
+            self.assertEqual(cfg["id"], expected)
+            pids = [p["id"] for p in cfg["plugins"]]
+            for forbidden in ("muteki-orchestrator", "tool-subagent", "tool-subagent-control", "tool-subagent-fork", "tool-goal", "planning", "tool-todo"):
+                self.assertNotIn(forbidden, pids, f"{expected} 不应包含 {forbidden}")
+            for needed in ("persona", "tool-pwsh", "tool-fs", "skill-filesystem", "tool-skill", "compaction", "tool-web"):
+                self.assertIn(needed, pids, f"{expected} 缺少 {needed}")
 
     def test_dsh04_compat(self):
         for rel in ("plugins/muteki-preset/package.json", "plugins/muteki-workbench/package.json"):
